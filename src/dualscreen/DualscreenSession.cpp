@@ -42,6 +42,7 @@ void DualscreenSession::Start(int tvWidth, int tvHeight, int padWidth, int padHe
 	info.top_height = tvHeight;
 	info.bottom_width = padWidth;
 	info.bottom_height = padHeight;
+	{ std::scoped_lock microphone(m_microphoneMutex); m_microphone.clear(); m_microphoneConnected=false; }
 	info.audio_sample_rate = 48000;
 	info.frames_per_second = framesPerSecond;
 	// Dualscreen's menu can be drawn over this window -- see TakeOverlay() --
@@ -55,7 +56,7 @@ void DualscreenSession::Start(int tvWidth, int tvHeight, int padWidth, int padHe
 	info.features = ds::kExternalFeatureOverlay | ds::kExternalFeaturePause |
 					ds::kExternalFeatureOverlayPointer | ds::kExternalFeatureGameDialogs |
 					ds::kExternalFeatureOverlayAnimation | ds::kExternalFeatureLargeOverlay |
-					ds::kExternalFeatureMirror;
+					ds::kExternalFeatureMirror | ds::kExternalFeatureMicrophone;
 	{
 		std::scoped_lock requests(m_requestsMutex);
 		if (m_requestHandler)
@@ -104,6 +105,7 @@ void DualscreenSession::Stop()
 	if (!m_running)
 		return;
 	m_producer.close();
+	{ std::scoped_lock microphone(m_microphoneMutex); m_microphone.clear(); m_microphoneConnected=false; }
 	m_overlayVisibleAtomic.store(false, std::memory_order_relaxed);
 	m_overlayTakesInputAtomic.store(false, std::memory_order_relaxed);
 	m_pointerShownAtomic.store(true, std::memory_order_relaxed);
@@ -130,6 +132,17 @@ bool DualscreenSession::IsRunning()
 	return m_running;
 }
 
+bool DualscreenSession::ReadMicrophone(int16_t* samples, size_t count)
+{
+	std::scoped_lock microphone(m_microphoneMutex);
+	if (!m_microphoneConnected) return false;
+	for(size_t i=0;i<count;++i) {
+		samples[i]=m_microphone.empty() ? 0 : m_microphone.front();
+		if(!m_microphone.empty()) m_microphone.pop_front();
+	}
+	return true;
+}
+
 void DualscreenSession::Poll()
 {
 	std::scoped_lock lock(m_mutex);
@@ -145,6 +158,7 @@ void DualscreenSession::Poll()
 		// is sitting in front of it than exiting would be.
 		cemuLog_log(LogType::Force, "Dualscreen: the shell went away: {}", error);
 		m_producer.close();
+		{ std::scoped_lock microphone(m_microphoneMutex); m_microphone.clear(); m_microphoneConnected=false; }
 		m_running = false;
 		m_requestedScreen.reset();
 		m_runningAtomic.store(false, std::memory_order_relaxed);
@@ -174,6 +188,20 @@ void DualscreenSession::Poll()
 			}
 		}
 		return;
+	}
+	{
+		std::vector<int16_t> samples;
+		m_producer.take_microphone(samples);
+		std::scoped_lock microphone(m_microphoneMutex);
+		const bool connected=m_producer.microphone_connected();
+		if (connected != m_microphoneConnected)
+			cemuLog_log(LogType::Force, "Dualscreen: GamePad microphone {}", connected ? "connected" : "disconnected");
+		m_microphoneConnected=connected;
+		if (!connected) m_microphone.clear();
+		else {
+			m_microphone.insert(m_microphone.end(),samples.begin(),samples.end());
+			while(m_microphone.size()>3200) m_microphone.pop_front();
+		}
 	}
 	for (bool pause = false; m_producer.take_pause_request(pause);)
 		m_pauseRequests.push_back(pause);

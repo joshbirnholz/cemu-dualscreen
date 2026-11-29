@@ -2,6 +2,7 @@
 #include "input/InputManager.h"
 #include "audio/IAudioInputAPI.h"
 #include "config/CemuConfig.h"
+#include "dualscreen/DualscreenSession.h"
 
 enum class MIC_RESULT
 {
@@ -426,6 +427,17 @@ void mic_updateOnAXFrame()
 		}
 	}
 
+	// A real companion supplies the GamePad's microphone directly, independent
+	// of the computer's configured audio input device. Silence on an underrun
+	// stays silence, rather than switching microphones or synthesizing a blow.
+	sint16 companionSamples[MIC_SAMPLES_PER_3MS_32KHZ];
+	if (DualscreenSession::instance().ReadMicrophone(companionSamples, MIC_SAMPLES_PER_3MS_32KHZ))
+	{
+		std::shared_lock lock(g_audioInputMutex);
+		mic_updateDevicePlayState(false);
+		mic_feedSamples(0, companionSamples, MIC_SAMPLES_PER_3MS_32KHZ);
+		return;
+	}
 	std::shared_lock lock(g_audioInputMutex);
 	mic_updateDevicePlayState(true);
 	if (g_inputAudio)

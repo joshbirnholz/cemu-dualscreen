@@ -114,6 +114,8 @@ inline constexpr uint32_t kExternalFeatureLargeOverlay = 512u;
 // party watch the screen this machine is showing: a web browser through Web
 // Play, say, watching the television on the computer's own monitor.
 inline constexpr uint32_t kExternalFeatureMirror = 1024u;
+// Receives 32 kHz mono signed PCM for the emulated GamePad microphone.
+inline constexpr uint32_t kExternalFeatureMicrophone = 2048u;
 
 // How the menu comes and goes, for the end that animates it: opened from the
 // game, the backdrop fades in quickly and the menu just after, growing the
@@ -433,6 +435,10 @@ enum class ExternalControl : uint8_t {
     // connects, and again each time it changes. Only from a producer whose
     // Hello said kExternalFeatureAmiiboReading.
     AmiiboReading = 31,
+    // consumer -> producer: connected (0/1), then little-endian int16 mono
+    // samples at 32 kHz. A disconnect clears queued audio; at most 50 ms per
+    // message and 100 ms retained. Only sent with FeatureMicrophone.
+    Microphone = 32,
 };
 
 // What the pointer over the overlay did -- see ExternalControl::OverlayPointer.
@@ -779,6 +785,7 @@ public:
     // immediately is simply retried the next time the pad state is checked,
     // same as a value that has not changed yet.
     void send_input(const ExternalInput& input);
+    void send_microphone(bool connected, const int16_t* samples, std::size_t count);
     // Tells the producer which single screen, if any, this end actually
     // wants captured right now. A producer with a native display of its own
     // (a Wii U's Cemu, showing whichever screen this does not ask for in its
@@ -1079,6 +1086,8 @@ public:
     // anything at all, which is how a fork knows to keep reading its own pads
     // instead -- and stays true from then on, since a pad with nothing pressed
     // is still a pad.
+    bool microphone_connected() const { return microphone_connected_; }
+    void take_microphone(std::vector<int16_t>& samples) { samples.swap(microphone_); microphone_.clear(); }
     bool have_input() const { return have_input_; }
     const ExternalInput& input() const { return input_; }
 
@@ -1228,6 +1237,8 @@ private:
     bool game_dialogs_wanted_ = false;
     std::vector<ExternalGameDialogAnswer> game_dialog_answers_;
     std::vector<uint8_t> inbox_;
+    bool microphone_connected_ = false;
+    std::vector<int16_t> microphone_;
     ExternalInput input_;
     bool have_input_ = false;
     std::optional<ScreenId> requested_screen_;

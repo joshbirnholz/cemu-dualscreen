@@ -1451,6 +1451,15 @@ bool ExternalFrameLink::send_control_best_effort(ExternalControl kind,
     return write_best_effort(peer_fd_, message.data(), message.size(), &out_sent);
 }
 
+void ExternalFrameLink::send_microphone(bool connected, const int16_t* samples, std::size_t count) {
+    if (!this->connected() || !(info_.features & kExternalFeatureMicrophone) ||
+        count > 1600 || (count && !samples)) return;
+    std::vector<uint8_t> body{static_cast<uint8_t>(connected)};
+    if (connected) for (std::size_t i=0;i<count;++i) put_u16(body,static_cast<uint16_t>(samples[i]));
+    bool sent=false;
+    send_control_best_effort(ExternalControl::Microphone,body,sent);
+}
+
 void ExternalFrameLink::request_reset() { send_control(ExternalControl::Reset, {}); }
 
 bool ExternalFrameLink::publish_overlay(const uint8_t* rgba, int width, int height,
@@ -1892,6 +1901,7 @@ bool ExternalFrameProducer::connect(const std::string& socket_path,
 }
 
 void ExternalFrameProducer::close() {
+    microphone_connected_=false; microphone_.clear();
     if (fd_ >= 0) {
         link_close(fd_);
         fd_ = -1;
@@ -2335,6 +2345,14 @@ bool ExternalFrameProducer::poll(bool& out_reset_requested, std::string* error) 
     while (take_message(inbox_, kind, body)) {
         if (kind == ExternalControl::Reset) {
             out_reset_requested = true;
+        } else if (kind == ExternalControl::Microphone) {
+            if (!body.empty() && body[0]<=1 && body.size()<=3201 && body.size()%2==1 &&
+                (body[0] || body.size()==1)) {
+                microphone_connected_=body[0]!=0;
+                if (!microphone_connected_) microphone_.clear();
+                for(std::size_t i=1;i<body.size();i+=2) microphone_.push_back(static_cast<int16_t>(read_u16(body.data()+i)));
+                if(microphone_.size()>3200) microphone_.erase(microphone_.begin(),microphone_.end()-3200);
+            }
         } else if (kind == ExternalControl::Input) {
             if (body.size() >= kInputBytes) {
                 input_ = read_input(body.data());
@@ -2496,6 +2514,7 @@ ExternalFrameLink::FrameCounts ExternalFrameLink::take_frame_counts(ScreenId) {
     return FrameCounts();
 }
 void ExternalFrameLink::take_audio(ScreenId, std::vector<int16_t>& out) { out.clear(); }
+void ExternalFrameLink::send_microphone(bool, const int16_t*, std::size_t) {}
 void ExternalFrameLink::request_reset() {}
 void ExternalFrameLink::send_input(const ExternalInput&) {}
 void ExternalFrameLink::request_screen(std::optional<ScreenId>, int, int,
