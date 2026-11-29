@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -62,6 +63,9 @@ public:
 	void Start(int tvWidth, int tvHeight, int padWidth, int padHeight, double framesPerSecond);
 	void Stop();
 	bool IsRunning();
+	// 32 kHz mono for MIC. Uses only the small capture-buffer lock, never
+	// the video/control-socket lock. True also for connected-but-silent input.
+	bool ReadMicrophone(int16_t* samples, size_t count);
 
 	// Reads whatever the shell has sent and notices it going away. Cheap, and
 	// safe to call more than once a frame. Also where the shell's most recent
@@ -265,6 +269,9 @@ public:
 private:
 	// Every method that reaches m_producer takes this, exclusively -- see the
 	// class comment for why a shared_mutex is not safe here.
+	std::mutex m_microphoneMutex;
+	std::deque<int16_t> m_microphone;
+	bool m_microphoneConnected = false;
 	std::mutex m_mutex;
 	ds::ExternalFrameProducer m_producer;
 	bool m_running = false;
