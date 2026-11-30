@@ -1306,6 +1306,7 @@ bool ExternalFrameLink::handle_message(ExternalControl kind, const std::vector<u
             if (error != nullptr) *error = "the game closed";
             return false;
         case ExternalControl::Reset:
+        case ExternalControl::Microphone:
         case ExternalControl::Input:
         case ExternalControl::PlayerInput:
         case ExternalControl::RequestScreen:
