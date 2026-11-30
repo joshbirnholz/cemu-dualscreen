@@ -54,7 +54,7 @@ class DualscreenSession
 public:
 	static DualscreenSession& instance();
 	~DualscreenSession();
-	void SetCameraWanted(bool wanted) { m_cameraWanted.store(wanted,std::memory_order_relaxed); }
+	void SetCameraWanted(bool wanted);
 	bool ReadCamera(std::vector<uint8_t>& nv12,uint32_t& width,uint32_t& height);
 
 	// Where a shell is listening. Empty means this run is not handing its
@@ -277,6 +277,7 @@ private:
 	std::mutex m_cameraMutex;
 	std::unique_ptr<DualscreenCameraInput> m_camera;
 	std::atomic<bool> m_cameraWanted{false};
+	bool m_cameraImageLogged=false;
 	uint32_t m_cameraRestart=0;
 	std::mutex m_microphoneMutex;
 	std::deque<int16_t> m_microphone;
