@@ -64,3 +64,7 @@ Please keep these points in mind when contributing to Cemu. Contributions that d
 
 ## License
 Cemu is licensed under [Mozilla Public License 2.0](/LICENSE.txt). Exempt from this are all files in the dependencies directory for which the licenses of the original code apply as well as some individual files in the src folder, as specified in those file headers respectively.
+
+### Physical GamePad amiibo saves
+
+The Dualscreen integration negotiates external feature 8192 for physical amiibo write-back. Only scans explicitly marked physical by a compatible host use this path; file-browser scans remain virtual. Saves preserve a PC copy, send before/after 532-byte images to the host, and wait for verified completion before returning success to the Wii U game. The waiting thread services the serialized link even when the game stops submitting GPU frames. Failure/disconnect/timeout is returned to the game. The host/GamePad enforce same-figure authentication, protected pages, durable recovery backups and complete read-back verification. Requires GamePad v0.8.18, a compatible host and kernel-6 NFC support; physical hardware validation remains pending.

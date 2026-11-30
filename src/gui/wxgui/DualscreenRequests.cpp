@@ -630,7 +630,7 @@ namespace
 
 	// What dropping an amiibo's file on the window does: held to the
 	// GamePad for a moment, and added to Cemu's recent ones.
-	ds::ExternalAmiiboResult ScanAmiibo(MainWindow* window, const std::string& path)
+	ds::ExternalAmiiboResult ScanAmiibo(MainWindow* window, const std::string& path,bool physical)
 	{
 		if (!CafeSystem::IsTitleRunning())
 			return ds::ExternalAmiiboResult::NoGame;
@@ -641,7 +641,7 @@ namespace
 		const bool amiiboListening = nnNfp_isInitialized();
 		const bool nfcListening = nfc::NFCIsInit(0);
 		uint32 error = NFC_TOUCH_TAG_ERROR_NONE;
-		if (!nfc::TouchTagFromFile(_utf8ToPath(path), &error))
+		if (!nfc::TouchTagFromFile(_utf8ToPath(path), &error,physical))
 		{
 			cemuLog_log(LogType::Force, "Dualscreen: could not scan {} as an amiibo (amiibo {}, NFC {})", path,
 						amiiboListening ? "listening" : "not listening", nfcListening ? "listening" : "not listening");
@@ -688,8 +688,9 @@ namespace
 		if (optionsWanted)
 			session.SendOptions(ListOptions());
 
-		for (std::string path; session.TakeAmiiboScan(path);)
-			session.SendAmiiboResult(ScanAmiibo(window, path));
+		bool physical=false;
+        for (std::string path; session.TakeAmiiboScan(path,physical);)
+			session.SendAmiiboResult(ScanAmiibo(window, path,physical));
 
 		std::array<bool, ds::kExternalPlayers> fed{};
 		bool attached = false;

@@ -117,6 +117,8 @@ inline constexpr uint32_t kExternalFeatureMirror = 1024u;
 // Receives 32 kHz mono signed PCM for the emulated GamePad microphone.
 inline constexpr uint32_t kExternalFeatureMicrophone = 2048u;
 inline constexpr uint32_t kExternalFeatureCamera = 4096u;
+inline constexpr uint32_t kExternalFeatureAmiiboWrite = 8192u;
+struct ExternalAmiiboWrite { uint32_t serial=0; std::string path; std::vector<uint8_t> before,after; };
 struct ExternalCameraFrame {
     uint32_t sequence=0;
     bool keyframe=false;
@@ -446,6 +448,8 @@ enum class ExternalControl : uint8_t {
     // message and 100 ms retained. Only sent with FeatureMicrophone.
     Microphone = 32,
     Camera = 33,       // consumer -> producer: connected, shared slot, serial u64
+    AmiiboWrite = 35,
+    AmiiboWriteResult = 36,
     CameraWanted = 34, // producer -> consumer: wanted, restart counter u32
 
 };
@@ -945,7 +949,10 @@ public:
     bool amiibo_supported() const {
         return connected() && (info_.features & kExternalFeatureAmiibo) != 0u;
     }
-    void scan_amiibo(const std::string& path);
+    void scan_amiibo(const std::string& path,bool physical=false);
+    bool amiibo_write_supported() const { return connected() && (info_.features&kExternalFeatureAmiiboWrite); }
+    bool take_amiibo_write(ExternalAmiiboWrite& write);
+    void send_amiibo_write_result(uint32_t serial,bool success);
     bool take_amiibo_result(ExternalAmiiboResult& out);
     // What the game is looking for, as the producer last said -- see
     // kExternalFeatureAmiiboReading -- or nothing until it has.
@@ -1060,6 +1067,7 @@ private:
     std::optional<std::vector<ExternalOption>> options_;
     std::vector<ExternalAmiiboResult> amiibo_results_;
     std::optional<ExternalAmiiboReading> amiibo_reading_;
+    std::vector<ExternalAmiiboWrite> amiibo_writes_;
     // What want_game_dialogs() last got onto the wire; absent until it has.
     std::optional<bool> sent_game_dialogs_wanted_;
     // The newest dialog said, until taken.
@@ -1221,7 +1229,9 @@ public:
     void send_options(const std::vector<ExternalOption>& options);
 
     // An amiibo the consumer wants scanned, oldest first, and the answer.
-    bool take_amiibo_scan(std::string& path);
+    bool take_amiibo_scan(std::string& path,bool* physical=nullptr);
+    bool send_amiibo_write(const ExternalAmiiboWrite& write);
+    bool take_amiibo_write_result(uint32_t serial,bool& success);
     void send_amiibo_result(ExternalAmiiboResult result);
     // What the game is looking for, now: said to the consumer when it
     // changes, so it may be called as often as is convenient.
@@ -1266,7 +1276,8 @@ private:
     std::vector<ExternalGraphicPackChange> graphic_pack_changes_;
     bool options_wanted_ = false;
     std::vector<std::pair<std::string, int>> option_changes_;
-    std::vector<std::string> amiibo_scans_;
+    std::vector<std::pair<std::string,bool>> amiibo_scans_;
+    std::vector<std::pair<uint32_t,bool>> amiibo_write_results_;
     // What send_amiibo_reading() last got onto the wire; absent until it has.
     std::optional<ExternalAmiiboReading> sent_amiibo_reading_;
     bool game_dialogs_wanted_ = false;

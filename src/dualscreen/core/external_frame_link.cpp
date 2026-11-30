@@ -1033,7 +1033,7 @@ void ExternalFrameLink::close() {
     graphic_packs_.reset();
     options_.reset();
     amiibo_results_.clear();
-    amiibo_reading_.reset();
+    amiibo_reading_.reset(); amiibo_writes_.clear();
     sent_game_dialogs_wanted_.reset();
     game_dialog_.reset();
 }
@@ -1068,7 +1068,7 @@ bool ExternalFrameLink::accept_peer(std::string* error) {
     graphic_packs_.reset();
     options_.reset();
     amiibo_results_.clear();
-    amiibo_reading_.reset();
+    amiibo_reading_.reset(); amiibo_writes_.clear();
     sent_game_dialogs_wanted_.reset();
     game_dialog_.reset();
     // The memory goes over first, before anything is said about it, so a
@@ -1293,6 +1293,15 @@ bool ExternalFrameLink::handle_message(ExternalControl kind, const std::vector<u
             if (read_game_dialog(body, dialog)) game_dialog_ = std::move(dialog);
             return true;
         }
+        case ExternalControl::AmiiboWrite: {
+            BodyReader reader{body}; ExternalAmiiboWrite request; request.serial=reader.u32(); request.path=reader.text();
+            if(amiibo_write_supported() && request.serial && !request.path.empty() && request.path.size()<=4096 && reader.has(1064) && body.size()-reader.at==1064) {
+                request.before.assign(body.begin()+reader.at,body.begin()+reader.at+532);
+                request.after.assign(body.begin()+reader.at+532,body.end());
+                if(amiibo_writes_.size()<4) amiibo_writes_.push_back(std::move(request));
+            }
+            return true;
+        }
         case ExternalControl::AmiiboScanned:
             if (body.empty() || body[0] > static_cast<uint8_t>(ExternalAmiiboResult::NotItsKind)) {
                 return true;
@@ -1323,6 +1332,7 @@ bool ExternalFrameLink::handle_message(ExternalControl kind, const std::vector<u
         case ExternalControl::GraphicPackChange:
         case ExternalControl::OptionsWanted:
         case ExternalControl::OptionChange:
+        case ExternalControl::AmiiboWriteResult:
         case ExternalControl::ScanAmiibo:
         case ExternalControl::GameDialogsWanted:
         case ExternalControl::GameDialogAnswer:
@@ -1705,11 +1715,21 @@ void ExternalFrameLink::change_option(const std::string& id, int choice) {
     send_control(ExternalControl::OptionChange, body);
 }
 
-void ExternalFrameLink::scan_amiibo(const std::string& path) {
+void ExternalFrameLink::scan_amiibo(const std::string& path,bool physical) {
     if (!amiibo_supported()) return;
     std::vector<uint8_t> body;
     put_text(body, path);
+    if(physical && amiibo_write_supported()) body.push_back(1);
     send_control(ExternalControl::ScanAmiibo, body);
+}
+
+bool ExternalFrameLink::take_amiibo_write(ExternalAmiiboWrite& write) {
+    if(amiibo_writes_.empty()) return false;
+    write=std::move(amiibo_writes_.front()); amiibo_writes_.erase(amiibo_writes_.begin()); return true;
+}
+void ExternalFrameLink::send_amiibo_write_result(uint32_t serial,bool success) {
+    std::vector<uint8_t> body; put_u32(body,serial); body.push_back(success?1:0);
+    send_control(ExternalControl::AmiiboWriteResult,body);
 }
 
 bool ExternalFrameLink::take_amiibo_result(ExternalAmiiboResult& out) {
@@ -1981,7 +2001,7 @@ void ExternalFrameProducer::close() {
     graphic_pack_changes_.clear();
     options_wanted_ = false;
     option_changes_.clear();
-    amiibo_scans_.clear();
+    amiibo_scans_.clear(); amiibo_write_results_.clear();
     sent_amiibo_reading_.reset();
     game_dialogs_wanted_ = false;
     game_dialog_answers_.clear();
@@ -2251,11 +2271,25 @@ void ExternalFrameProducer::send_options(const std::vector<ExternalOption>& opti
     write_all(fd_, message.data(), message.size());
 }
 
-bool ExternalFrameProducer::take_amiibo_scan(std::string& path) {
+bool ExternalFrameProducer::take_amiibo_scan(std::string& path,bool* physical) {
     if (amiibo_scans_.empty()) return false;
-    path = std::move(amiibo_scans_.front());
+    path = std::move(amiibo_scans_.front().first);
+    if(physical) *physical=amiibo_scans_.front().second;
     amiibo_scans_.erase(amiibo_scans_.begin());
     return true;
+}
+
+bool ExternalFrameProducer::send_amiibo_write(const ExternalAmiiboWrite& write) {
+    if(fd_<0 || !write.serial || write.before.size()!=532 || write.after.size()!=532 || write.path.empty() || write.path.size()>4096) return false;
+    std::vector<uint8_t> body; put_u32(body,write.serial); put_text(body,write.path);
+    body.insert(body.end(),write.before.begin(),write.before.end()); body.insert(body.end(),write.after.begin(),write.after.end());
+    std::vector<uint8_t> message; frame_message(ExternalControl::AmiiboWrite,body,message);
+    return write_all(fd_,message.data(),message.size());
+}
+bool ExternalFrameProducer::take_amiibo_write_result(uint32_t serial,bool& success) {
+    auto at=std::find_if(amiibo_write_results_.begin(),amiibo_write_results_.end(),[&](const auto& r){return r.first==serial;});
+    if(at==amiibo_write_results_.end()) return false;
+    success=at->second; amiibo_write_results_.erase(at); return true;
 }
 
 void ExternalFrameProducer::send_amiibo_result(ExternalAmiiboResult result) {
@@ -2520,11 +2554,17 @@ bool ExternalFrameProducer::poll(bool& out_reset_requested, std::string* error) 
                 game_dialog_answers_.push_back(std::move(answer));
                 if (game_dialog_answers_.size() > 8) game_dialog_answers_.erase(game_dialog_answers_.begin());
             }
+        } else if(kind==ExternalControl::AmiiboWriteResult) {
+            if(body.size()==5 && body[4]<=1) {
+                amiibo_write_results_.emplace_back(read_u32(body.data()),body[4]!=0);
+                if(amiibo_write_results_.size()>4) amiibo_write_results_.erase(amiibo_write_results_.begin());
+            }
         } else if (kind == ExternalControl::ScanAmiibo) {
             BodyReader reader{body};
             std::string path = reader.text();
             if (reader.ok && !path.empty()) {
-                amiibo_scans_.push_back(std::move(path));
+                const bool physical=reader.at<body.size() && body.size()-reader.at==1 && body[reader.at]==1;
+                amiibo_scans_.emplace_back(std::move(path),physical);
                 if (amiibo_scans_.size() > 4) amiibo_scans_.erase(amiibo_scans_.begin());
             }
         } else if (kind == ExternalControl::GraphicPacksWanted) {
@@ -2623,7 +2663,9 @@ void ExternalFrameLink::change_graphic_pack(const ExternalGraphicPackChange&) {}
 void ExternalFrameLink::request_options() {}
 bool ExternalFrameLink::take_options(std::vector<ExternalOption>&) { return false; }
 void ExternalFrameLink::change_option(const std::string&, int) {}
-void ExternalFrameLink::scan_amiibo(const std::string&) {}
+void ExternalFrameLink::scan_amiibo(const std::string&,bool) {}
+bool ExternalFrameLink::take_amiibo_write(ExternalAmiiboWrite&) { return false; }
+void ExternalFrameLink::send_amiibo_write_result(uint32_t,bool) {}
 bool ExternalFrameLink::take_amiibo_result(ExternalAmiiboResult&) { return false; }
 void ExternalFrameLink::want_game_dialogs(bool) {}
 bool ExternalFrameLink::take_game_dialog(ExternalGameDialog&) { return false; }
@@ -2657,7 +2699,9 @@ void ExternalFrameProducer::send_graphic_packs(const std::vector<ExternalGraphic
 bool ExternalFrameProducer::take_options_wanted() { return false; }
 bool ExternalFrameProducer::take_option_change(std::string&, int&) { return false; }
 void ExternalFrameProducer::send_options(const std::vector<ExternalOption>&) {}
-bool ExternalFrameProducer::take_amiibo_scan(std::string&) { return false; }
+bool ExternalFrameProducer::take_amiibo_scan(std::string&,bool*) { return false; }
+bool ExternalFrameProducer::send_amiibo_write(const ExternalAmiiboWrite&) { return false; }
+bool ExternalFrameProducer::take_amiibo_write_result(uint32_t,bool&) { return false; }
 void ExternalFrameProducer::send_amiibo_result(ExternalAmiiboResult) {}
 void ExternalFrameProducer::send_amiibo_reading(ExternalAmiiboReading) {}
 void ExternalFrameProducer::send_game_dialog(const ExternalGameDialog&) {}
