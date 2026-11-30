@@ -894,7 +894,7 @@ bool ExternalFrameLink::listen(const std::string& socket_path, std::string* erro
 
     // Room for the overlay after the frames: see ExternalOverlayArea. Never
     // touched by a producer that cannot draw one, so it costs nothing there.
-    const std::size_t bytes = ExternalOverlayArea::large_end();
+    const std::size_t bytes = ExternalCameraArea::end();
 #if defined(_WIN32)
     memory_name_ = new_memory_name();
     const unsigned long long size = bytes;
@@ -944,6 +944,7 @@ bool ExternalFrameLink::listen(const std::string& socket_path, std::string* erro
     // constructed, and a zeroed buffer is only accidentally a valid one.
     new (memory_) ExternalSharedHeader();
     new (overlay_area()) ExternalOverlayArea();
+    new (static_cast<uint8_t*>(memory_)+ExternalCameraArea::offset()) ExternalCameraArea();
     header()->magic.store(ExternalSharedHeader::kMagic, std::memory_order_relaxed);
     header()->version.store(ExternalSharedHeader::kVersion, std::memory_order_release);
 
@@ -956,6 +957,7 @@ bool ExternalFrameLink::listen(const std::string& socket_path, std::string* erro
 }
 
 void ExternalFrameLink::close() {
+    camera_wanted_=false; camera_restart_=0; camera_next_slot_=0; camera_serial_=0; have_sent_camera_=false; sent_camera_connected_=false;
     if (peer_fd_ >= 0) {
         link_close(peer_fd_);
         peer_fd_ = -1;
@@ -976,7 +978,7 @@ void ExternalFrameLink::close() {
     memory_name_.clear();
 #else
     if (memory_ != nullptr) {
-        ::munmap(memory_, ExternalOverlayArea::large_end());
+        ::munmap(memory_, ExternalCameraArea::end());
         memory_ = nullptr;
     }
     if (memory_fd_ >= 0) {
@@ -1073,7 +1075,7 @@ bool ExternalFrameLink::accept_peer(std::string* error) {
     // producer never has to handle a frame announcement for memory it cannot
     // see yet.
 #if defined(_WIN32)
-    const bool handed_over = send_memory_name(peer_fd_, memory_name_, ExternalOverlayArea::large_end());
+    const bool handed_over = send_memory_name(peer_fd_, memory_name_, ExternalCameraArea::end());
 #else
     const bool handed_over = send_fd(peer_fd_, memory_fd_);
 #endif
@@ -1302,11 +1304,15 @@ bool ExternalFrameLink::handle_message(ExternalControl kind, const std::vector<u
             if (body.empty() || body[0] > static_cast<uint8_t>(ExternalAmiiboReading::Amiibo)) return true;
             amiibo_reading_ = static_cast<ExternalAmiiboReading>(body[0]);
             return true;
+        case ExternalControl::CameraWanted:
+            if(body.size()==5 && body[0]<=1) { camera_wanted_=body[0]!=0; camera_restart_=read_u32(body.data()+1); }
+            return true;
         case ExternalControl::Shutdown:
             if (error != nullptr) *error = "the game closed";
             return false;
         case ExternalControl::Reset:
         case ExternalControl::Microphone:
+        case ExternalControl::Camera:
         case ExternalControl::Input:
         case ExternalControl::PlayerInput:
         case ExternalControl::RequestScreen:
@@ -1459,6 +1465,36 @@ void ExternalFrameLink::send_microphone(bool connected, const int16_t* samples, 
     if (connected) for (std::size_t i=0;i<count;++i) put_u16(body,static_cast<uint16_t>(samples[i]));
     bool sent=false;
     send_control_best_effort(ExternalControl::Microphone,body,sent);
+}
+
+bool ExternalFrameLink::send_camera(bool connected,const ExternalCameraFrame& frame) {
+    if(!this->connected() || !(info_.features&kExternalFeatureCamera) || frame.bytes.size()>ExternalCameraArea::kMaxBytes) return false;
+    if(!connected && have_sent_camera_ && !sent_camera_connected_) return true;
+    unsigned slot=0; uint64_t serial=0;
+    if(connected) {
+        slot=camera_next_slot_++%ExternalCameraArea::kSlots; serial=++camera_serial_;
+        auto* area=reinterpret_cast<ExternalCameraArea*>(static_cast<uint8_t*>(memory_)+ExternalCameraArea::offset());
+        auto& state=area->slots[slot];
+        state.sequence.fetch_add(1,std::memory_order_acq_rel);
+        std::memcpy(static_cast<uint8_t*>(memory_)+ExternalCameraArea::slot_offset(slot),frame.bytes.data(),frame.bytes.size());
+        state.frame.store(frame.sequence,std::memory_order_relaxed);
+        state.size.store(static_cast<uint32_t>(frame.bytes.size()),std::memory_order_relaxed);
+        state.keyframe.store(frame.keyframe?1u:0u,std::memory_order_relaxed);
+        state.serial.store(serial,std::memory_order_relaxed);
+        state.sequence.fetch_add(1,std::memory_order_release);
+    }
+    std::vector<uint8_t> body{static_cast<uint8_t>(connected),static_cast<uint8_t>(slot)};
+    put_u32(body,static_cast<uint32_t>(serial)); put_u32(body,static_cast<uint32_t>(serial>>32));
+    bool sent=false; send_control_best_effort(ExternalControl::Camera,body,sent);
+    if(sent) { have_sent_camera_=true; sent_camera_connected_=connected; }
+    return sent;
+}
+void ExternalFrameProducer::send_camera_wanted(bool wanted,uint32_t restart) {
+    if(fd_<0 || (have_camera_wanted_ && wanted==sent_camera_wanted_ && restart==sent_camera_restart_)) return;
+    std::vector<uint8_t> body{static_cast<uint8_t>(wanted)}; put_u32(body,restart);
+    std::vector<uint8_t> message; frame_message(ExternalControl::CameraWanted,body,message);
+    bool sent=false; write_best_effort(fd_,message.data(),message.size(),&sent);
+    if(sent) { have_camera_wanted_=true; sent_camera_wanted_=wanted; sent_camera_restart_=restart; }
 }
 
 void ExternalFrameLink::request_reset() { send_control(ExternalControl::Reset, {}); }
@@ -1835,7 +1871,8 @@ bool ExternalFrameProducer::connect(const std::string& socket_path,
         close();
         return false;
     }
-    memory_bytes_ = offered >= ExternalOverlayArea::large_end() ? ExternalOverlayArea::large_end()
+    memory_bytes_ = offered >= ExternalCameraArea::end() ? ExternalCameraArea::end()
+                    : offered >= ExternalOverlayArea::large_end() ? ExternalOverlayArea::large_end()
                     : offered >= ExternalOverlayArea::end()     ? ExternalOverlayArea::end()
                                                                 : ExternalSharedHeader::total_bytes();
     memory_ = ::MapViewOfFile(memory_mapping_, FILE_MAP_ALL_ACCESS, 0, 0, memory_bytes_);
@@ -1856,7 +1893,8 @@ bool ExternalFrameProducer::connect(const std::string& socket_path,
     const std::size_t size = ::fstat(memory_fd_, &described) == 0 && described.st_size > 0
                                  ? static_cast<std::size_t>(described.st_size)
                                  : 0;
-    memory_bytes_ = size >= ExternalOverlayArea::large_end() ? ExternalOverlayArea::large_end()
+    memory_bytes_ = size >= ExternalCameraArea::end() ? ExternalCameraArea::end()
+                    : size >= ExternalOverlayArea::large_end() ? ExternalOverlayArea::large_end()
                     : size >= ExternalOverlayArea::end()     ? ExternalOverlayArea::end()
                                                              : ExternalSharedHeader::total_bytes();
     memory_ = ::mmap(nullptr, memory_bytes_, PROT_READ | PROT_WRITE, MAP_SHARED, memory_fd_, 0);
@@ -1886,6 +1924,7 @@ bool ExternalFrameProducer::connect(const std::string& socket_path,
     // An overlay is only offered when there is memory to carry it.
     uint32_t features = overlay_available() ? info.features : (info.features & ~kExternalFeatureOverlay);
     if (!large_overlay_available()) features &= ~kExternalFeatureLargeOverlay;
+    if (memory_bytes_<ExternalCameraArea::end()) features &= ~kExternalFeatureCamera;
     large_overlay_ = (features & kExternalFeatureLargeOverlay) != 0u;
     put_u32(body, features);
     std::vector<uint8_t> message;
@@ -1902,6 +1941,8 @@ bool ExternalFrameProducer::connect(const std::string& socket_path,
 }
 
 void ExternalFrameProducer::close() {
+    camera_connected_=camera_have_sequence_=camera_need_restart_=have_camera_wanted_=false;
+    camera_waiting_key_=true; camera_frames_.clear();
     microphone_connected_=false; microphone_.clear();
     if (fd_ >= 0) {
         link_close(fd_);
@@ -2346,6 +2387,37 @@ bool ExternalFrameProducer::poll(bool& out_reset_requested, std::string* error) 
     while (take_message(inbox_, kind, body)) {
         if (kind == ExternalControl::Reset) {
             out_reset_requested = true;
+        } else if (kind == ExternalControl::Camera) {
+            if(body.size()==10 && body[0]<=1 && body[1]<ExternalCameraArea::kSlots && memory_bytes_>=ExternalCameraArea::end()) {
+                camera_connected_=body[0]!=0;
+                if(!camera_connected_) {
+                    camera_frames_.clear(); camera_have_sequence_=false; camera_waiting_key_=true; camera_need_restart_=false;
+                } else {
+                    const auto* area=reinterpret_cast<const ExternalCameraArea*>(static_cast<const uint8_t*>(memory_)+ExternalCameraArea::offset());
+                    const auto& state=area->slots[body[1]];
+                    const uint64_t before=state.sequence.load(std::memory_order_acquire);
+                    const uint64_t serial=read_u32(body.data()+2)|(static_cast<uint64_t>(read_u32(body.data()+6))<<32);
+                    const uint32_t size=state.size.load(std::memory_order_relaxed);
+                    ExternalCameraFrame frame;
+                    frame.sequence=state.frame.load(std::memory_order_relaxed);
+                    frame.keyframe=state.keyframe.load(std::memory_order_relaxed)!=0;
+                    bool valid=!(before&1u) && state.serial.load(std::memory_order_relaxed)==serial && size>0 && size<=ExternalCameraArea::kMaxBytes;
+                    if(valid) {
+                        const uint8_t* bytes=static_cast<const uint8_t*>(memory_)+ExternalCameraArea::slot_offset(body[1]);
+                        frame.bytes.assign(bytes,bytes+size);
+                        valid=state.sequence.load(std::memory_order_acquire)==before && state.serial.load(std::memory_order_relaxed)==serial;
+                    }
+                    if(!valid || (camera_have_sequence_ && frame.sequence!=camera_sequence_+1 && !frame.keyframe) || camera_frames_.size()>=8) {
+                        camera_frames_.clear(); camera_waiting_key_=true; camera_need_restart_=true;
+                    }
+                    if(valid) {
+                        camera_sequence_=frame.sequence; camera_have_sequence_=true;
+                        if(frame.keyframe) { camera_waiting_key_=false; camera_need_restart_=false; }
+                        if(!camera_waiting_key_) camera_frames_.push_back(std::move(frame));
+                        else camera_need_restart_=true;
+                    }
+                }
+            }
         } else if (kind == ExternalControl::Microphone) {
             if (!body.empty() && body[0]<=1 && body.size()<=3201 && body.size()%2==1 &&
                 (body[0] || body.size()==1)) {
@@ -2515,6 +2587,8 @@ ExternalFrameLink::FrameCounts ExternalFrameLink::take_frame_counts(ScreenId) {
     return FrameCounts();
 }
 void ExternalFrameLink::take_audio(ScreenId, std::vector<int16_t>& out) { out.clear(); }
+bool ExternalFrameLink::send_camera(bool,const ExternalCameraFrame&) { return false; }
+void ExternalFrameProducer::send_camera_wanted(bool,uint32_t) {}
 void ExternalFrameLink::send_microphone(bool, const int16_t*, std::size_t) {}
 void ExternalFrameLink::request_reset() {}
 void ExternalFrameLink::send_input(const ExternalInput&) {}

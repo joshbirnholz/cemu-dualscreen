@@ -101,3 +101,9 @@ Vulkan only. On OpenGL the frames are simply not handed over -- see
   path Cemu has, `MainWindow::EndEmulation()`, is marked by its own author as
   unfinished, with memory leaks and crashes after about three uses. Wiring
   Reset through that would make repeated presses worse than doing nothing.
+
+## Real GamePad camera
+
+When a game opens CAM, the negotiated external camera feature asks Dualscreen for its real GamePad’s camera. Complete H.264 frames arrive in bounded shared-memory slots; the control socket carries only slot announcements. `CameraInput` decodes on its own worker using ih264d, and CAM callbacks copy the newest NV12 picture with checked dimensions, pitch and guest buffer size. Camera loss requests an independent frame without touching the game-video stream. Closing the last camera or disconnecting stops capture; unavailable input produces black.
+
+`DualscreenCameraSmoke` runs in Linux and Windows release CI. Its generated solid-color fixtures (`tests/camera-red.h264` and `.p`) are created by Dualscreen’s `wup/tests/generate_camera_fixture.c`, using the private encoder and actual camera packet reconstruction. They contain no captured images. The decoder/header reconstruction is adapted from [ravensclawx/wup-cemu](https://github.com/ravensclawx/wup-cemu/tree/d709d34470550ab36eec5d7f8763a024daea299b).

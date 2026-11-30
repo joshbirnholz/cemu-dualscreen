@@ -47,10 +47,15 @@
 // were carrying rather than discarding it: see m_pendingAudio for sound, and
 // ExternalFrameProducer::send_rumble() for the motor's own state. Neither
 // waits, and neither loses anything by not waiting.
+class DualscreenCameraInput;
+
 class DualscreenSession
 {
 public:
 	static DualscreenSession& instance();
+	~DualscreenSession();
+	void SetCameraWanted(bool wanted) { m_cameraWanted.store(wanted,std::memory_order_relaxed); }
+	bool ReadCamera(std::vector<uint8_t>& nv12,uint32_t& width,uint32_t& height);
 
 	// Where a shell is listening. Empty means this run is not handing its
 	// screens anywhere, which is the normal case and costs nothing.
@@ -269,6 +274,10 @@ public:
 private:
 	// Every method that reaches m_producer takes this, exclusively -- see the
 	// class comment for why a shared_mutex is not safe here.
+	std::mutex m_cameraMutex;
+	std::unique_ptr<DualscreenCameraInput> m_camera;
+	std::atomic<bool> m_cameraWanted{false};
+	uint32_t m_cameraRestart=0;
 	std::mutex m_microphoneMutex;
 	std::deque<int16_t> m_microphone;
 	bool m_microphoneConnected = false;

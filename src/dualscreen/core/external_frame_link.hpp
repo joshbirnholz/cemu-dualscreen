@@ -116,6 +116,12 @@ inline constexpr uint32_t kExternalFeatureLargeOverlay = 512u;
 inline constexpr uint32_t kExternalFeatureMirror = 1024u;
 // Receives 32 kHz mono signed PCM for the emulated GamePad microphone.
 inline constexpr uint32_t kExternalFeatureMicrophone = 2048u;
+inline constexpr uint32_t kExternalFeatureCamera = 4096u;
+struct ExternalCameraFrame {
+    uint32_t sequence=0;
+    bool keyframe=false;
+    std::vector<uint8_t> bytes; // complete Annex B access unit, at most 100000 bytes
+};
 
 // How the menu comes and goes, for the end that animates it: opened from the
 // game, the backdrop fades in quickly and the menu just after, growing the
@@ -439,6 +445,9 @@ enum class ExternalControl : uint8_t {
     // samples at 32 kHz. A disconnect clears queued audio; at most 50 ms per
     // message and 100 ms retained. Only sent with FeatureMicrophone.
     Microphone = 32,
+    Camera = 33,       // consumer -> producer: connected, shared slot, serial u64
+    CameraWanted = 34, // producer -> consumer: wanted, restart counter u32
+
 };
 
 // What the pointer over the overlay did -- see ExternalControl::OverlayPointer.
@@ -720,6 +729,22 @@ struct ExternalOverlayArea {
     }
 };
 
+// Compressed camera access units go in shared slots rather than filling the
+// control socket. Appended after every older layout, with feature negotiation.
+struct ExternalCameraArea {
+    static constexpr unsigned kSlots=8,kMaxBytes=100000,kSlotBytes=102400;
+    struct Slot {
+        std::atomic<uint64_t> sequence{0},serial{0};
+        std::atomic<uint32_t> frame{0},size{0},keyframe{0};
+    } slots[kSlots];
+    static std::size_t offset() { return ExternalOverlayArea::large_end(); }
+    static std::size_t data_offset() { return offset()+4096; }
+    static std::size_t slot_offset(unsigned slot) { return data_offset()+slot*kSlotBytes; }
+    static std::size_t end() { return data_offset()+kSlots*kSlotBytes; }
+};
+
+static_assert(sizeof(ExternalCameraArea)<=4096,"camera metadata fits its reserved page");
+
 // The consumer: this app, waiting for something to play.
 class ExternalFrameLink {
 public:
@@ -786,6 +811,9 @@ public:
     // same as a value that has not changed yet.
     void send_input(const ExternalInput& input);
     void send_microphone(bool connected, const int16_t* samples, std::size_t count);
+    bool send_camera(bool connected,const ExternalCameraFrame& frame);
+    bool camera_wanted() const { return camera_wanted_; }
+    uint32_t camera_restart() const { return camera_restart_; }
     // Tells the producer which single screen, if any, this end actually
     // wants captured right now. A producer with a native display of its own
     // (a Wii U's Cemu, showing whichever screen this does not ask for in its
@@ -986,6 +1014,9 @@ private:
     std::vector<int16_t> audio_[2];
     Pending pending_[2];
     FrameCounts counts_[2];
+    bool camera_wanted_=false,have_sent_camera_=false,sent_camera_connected_=false;
+    uint32_t camera_restart_=0,camera_next_slot_=0;
+    uint64_t camera_serial_=0;
     ExternalInput sent_input_;
     bool have_sent_input_ = false;
     // What request_screen() last sent, so a repeat of the same request costs
@@ -1086,6 +1117,10 @@ public:
     // anything at all, which is how a fork knows to keep reading its own pads
     // instead -- and stays true from then on, since a pad with nothing pressed
     // is still a pad.
+    void send_camera_wanted(bool wanted,uint32_t restart);
+    bool camera_connected() const { return camera_connected_; }
+    bool take_camera_restart() { bool restart=camera_need_restart_; camera_need_restart_=false; return restart; }
+    void take_camera_frames(std::vector<ExternalCameraFrame>& out) { out.swap(camera_frames_); camera_frames_.clear(); }
     bool microphone_connected() const { return microphone_connected_; }
     void take_microphone(std::vector<int16_t>& samples) { samples.swap(microphone_); microphone_.clear(); }
     bool have_input() const { return have_input_; }
@@ -1237,6 +1272,11 @@ private:
     bool game_dialogs_wanted_ = false;
     std::vector<ExternalGameDialogAnswer> game_dialog_answers_;
     std::vector<uint8_t> inbox_;
+    bool camera_connected_=false,camera_have_sequence_=false,camera_waiting_key_=true,camera_need_restart_=false;
+    uint32_t camera_sequence_=0;
+    std::vector<ExternalCameraFrame> camera_frames_;
+    bool have_camera_wanted_=false,sent_camera_wanted_=false;
+    uint32_t sent_camera_restart_=0;
     bool microphone_connected_ = false;
     std::vector<int16_t> microphone_;
     ExternalInput input_;

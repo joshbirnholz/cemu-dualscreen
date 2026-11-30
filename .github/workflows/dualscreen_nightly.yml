@@ -74,6 +74,9 @@ jobs:
     - name: Build
       run: cmake --build build
 
+    - name: Camera integration check
+      run: ./build/camera-smoke/DualscreenCameraSmoke src/dualscreen/tests/camera-red.h264
+
     - name: AppImage
       run: |
         mv bin/Cemu_release bin/Cemu
@@ -122,6 +125,10 @@ jobs:
 
     - name: Build
       run: cmake --build build --config release
+
+    - name: Camera integration check
+      shell: bash
+      run: ./build/camera-smoke/DualscreenCameraSmoke.exe src/dualscreen/tests/camera-red.h264
 
     # Cemu.exe and the folders it reads beside it, at the top of the zip:
     # Dualscreen unpacks it into a folder of its own.

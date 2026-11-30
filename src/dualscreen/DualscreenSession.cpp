@@ -1,5 +1,6 @@
 #include <algorithm>
 #include "DualscreenSession.h"
+#include "CameraInput.h"
 
 #include "Common/precompiled.h"
 #include "Cafe/HW/Latte/Core/Latte.h"
@@ -15,6 +16,13 @@ DualscreenSession& DualscreenSession::instance()
 {
 	static DualscreenSession s_instance;
 	return s_instance;
+}
+
+DualscreenSession::~DualscreenSession() = default;
+bool DualscreenSession::ReadCamera(std::vector<uint8_t>& nv12,uint32_t& width,uint32_t& height)
+{
+	std::scoped_lock camera(m_cameraMutex);
+	return m_camera && m_camera->Picture(nv12,width,height);
 }
 
 void DualscreenSession::SetSocketPath(std::string path)
@@ -56,7 +64,7 @@ void DualscreenSession::Start(int tvWidth, int tvHeight, int padWidth, int padHe
 	info.features = ds::kExternalFeatureOverlay | ds::kExternalFeaturePause |
 					ds::kExternalFeatureOverlayPointer | ds::kExternalFeatureGameDialogs |
 					ds::kExternalFeatureOverlayAnimation | ds::kExternalFeatureLargeOverlay |
-					ds::kExternalFeatureMirror | ds::kExternalFeatureMicrophone;
+					ds::kExternalFeatureMirror | ds::kExternalFeatureMicrophone | ds::kExternalFeatureCamera;
 	{
 		std::scoped_lock requests(m_requestsMutex);
 		if (m_requestHandler)
@@ -96,6 +104,10 @@ void DualscreenSession::Start(int tvWidth, int tvHeight, int padWidth, int padHe
 		m_pendingAudio[0].clear();
 		m_pendingAudio[1].clear();
 	}
+	{
+		std::scoped_lock camera(m_cameraMutex);
+		m_camera=std::make_unique<DualscreenCameraInput>(); m_cameraRestart=0;
+	}
 	cemuLog_log(LogType::Force, "Dualscreen: handing screens over at {}", s_socketPath);
 }
 
@@ -105,6 +117,7 @@ void DualscreenSession::Stop()
 	if (!m_running)
 		return;
 	m_producer.close();
+	{ std::scoped_lock camera(m_cameraMutex); m_camera.reset(); m_cameraWanted.store(false,std::memory_order_relaxed); }
 	{ std::scoped_lock microphone(m_microphoneMutex); m_microphone.clear(); m_microphoneConnected=false; }
 	m_overlayVisibleAtomic.store(false, std::memory_order_relaxed);
 	m_overlayTakesInputAtomic.store(false, std::memory_order_relaxed);
@@ -158,6 +171,7 @@ void DualscreenSession::Poll()
 		// is sitting in front of it than exiting would be.
 		cemuLog_log(LogType::Force, "Dualscreen: the shell went away: {}", error);
 		m_producer.close();
+		{ std::scoped_lock camera(m_cameraMutex); m_camera.reset(); m_cameraWanted.store(false,std::memory_order_relaxed); }
 		{ std::scoped_lock microphone(m_microphoneMutex); m_microphone.clear(); m_microphoneConnected=false; }
 		m_running = false;
 		m_requestedScreen.reset();
@@ -201,6 +215,17 @@ void DualscreenSession::Poll()
 		else {
 			m_microphone.insert(m_microphone.end(),samples.begin(),samples.end());
 			while(m_microphone.size()>3200) m_microphone.pop_front();
+		}
+	}
+	{
+		std::scoped_lock camera(m_cameraMutex);
+		if(m_camera) {
+			m_camera->SetConnected(m_producer.camera_connected());
+			if(m_producer.take_camera_restart()) m_camera->Recover();
+			std::vector<ds::ExternalCameraFrame> frames; m_producer.take_camera_frames(frames);
+			m_camera->Submit(std::move(frames));
+			if(m_camera->TakeRestart()) ++m_cameraRestart;
+			m_producer.send_camera_wanted(m_cameraWanted.load(std::memory_order_relaxed),m_cameraRestart);
 		}
 	}
 	for (bool pause = false; m_producer.take_pause_request(pause);)
