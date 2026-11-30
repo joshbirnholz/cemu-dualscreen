@@ -4,6 +4,7 @@
 #include "nn_nfp.h"
 #include "Cafe/OS/libs/coreinit/coreinit_Thread.h"
 #include "Common/FileStream.h"
+#include "dualscreen/DualscreenSession.h"
 #include "Cafe/CafeSystem.h"
 
 std::recursive_mutex g_nfpMutex;
@@ -770,7 +771,7 @@ bool nnNfp_isDetecting()
 #define NFC_ERROR_NO_ACCESS				(1)
 #define NFC_ERROR_INVALID_FILE_FORMAT	(2)
 
-bool nnNfp_touchNfcTagFromFile(const fs::path& filePath, uint32* nfcError)
+bool nnNfp_touchNfcTagFromFile(const fs::path& filePath, uint32* nfcError,bool physical)
 {
 	AmiiboRawNFCData rawData = { 0 };
 	auto nfcData = FileStream::LoadIntoMemory(filePath);
@@ -848,6 +849,8 @@ bool nnNfp_touchNfcTagFromFile(const fs::path& filePath, uint32* nfcError)
 	// decrypt amiibo
 	amiiboDecrypt();
 	nfp_data.amiiboPath = filePath;
+    const auto* rawBytes=reinterpret_cast<const uint8_t*>(&rawData);
+    DualscreenSession::instance().RegisterPhysicalAmiibo(_pathToUtf8(filePath),physical?std::vector<uint8_t>(rawBytes,rawBytes+sizeof rawData):std::vector<uint8_t>{});
 	nfp_data.hasActiveAmiibo = true;
 	if (nfp_data.activateEvent)
 	{
@@ -878,6 +881,7 @@ bool nnNfp_writeCurrentAmiibo()
 	FileStream* fs = FileStream::openFile2(nfp_data.amiiboPath, true);
 	if (!fs)
 	{
+        --writeCounter; nfp_data.amiiboInternal.writeCounterLow=writeCounter&0xff; nfp_data.amiiboInternal.writeCounterHigh=(writeCounter>>8)&0xff;
 		nnNfpUnlock();
 		return false;
 	}
@@ -885,9 +889,21 @@ bool nnNfp_writeCurrentAmiibo()
 	AmiiboRawNFCData nfcData;
 	amiiboEncrypt(&nfcData);
 	// write to file
-	fs->writeData(&nfcData, sizeof(AmiiboRawNFCData));
+    const bool saved=fs->writeData(&nfcData, sizeof(AmiiboRawNFCData))==static_cast<sint32>(sizeof(AmiiboRawNFCData));
 	delete fs;
-
+    if(!saved) {
+        --writeCounter; nfp_data.amiiboInternal.writeCounterLow=writeCounter&0xff; nfp_data.amiiboInternal.writeCounterHigh=(writeCounter>>8)&0xff;
+        nnNfpUnlock(); return false;
+    }
+    const auto* rawBytes=reinterpret_cast<const uint8_t*>(&nfcData);
+    const auto physical=DualscreenSession::instance().WritePhysicalAmiibo(_pathToUtf8(nfp_data.amiiboPath),std::vector<uint8_t>(rawBytes,rawBytes+sizeof nfcData));
+    if(physical && !*physical) {
+        --writeCounter;
+        nfp_data.amiiboInternal.writeCounterLow=writeCounter & 0xff;
+        nfp_data.amiiboInternal.writeCounterHigh=(writeCounter>>8)&0xff;
+        nnNfpUnlock(); return false;
+    }
+    if(physical) nfp_data.amiiboNFCData=nfcData;
 	nnNfpUnlock();
 	return true;
 }

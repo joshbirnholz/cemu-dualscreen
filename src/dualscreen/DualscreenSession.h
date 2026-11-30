@@ -248,7 +248,9 @@ public:
 	bool TakeOptionsWanted();
 	bool TakeOptionChange(std::string& id, int& choice);
 	void SendOptions(const std::vector<ds::ExternalOption>& options);
-	bool TakeAmiiboScan(std::string& path);
+	bool TakeAmiiboScan(std::string& path,bool& physical);
+    void RegisterPhysicalAmiibo(const std::string& path,const std::vector<uint8_t>& bytes);
+    std::optional<bool> WritePhysicalAmiibo(const std::string& path,const std::vector<uint8_t>& bytes);
 	void SendAmiiboResult(ds::ExternalAmiiboResult result);
 	// What the game is looking for now, said to Dualscreen when it changes --
 	// see kExternalFeatureAmiiboReading. Called every frame from the GPU
@@ -365,7 +367,10 @@ private:
 	std::vector<ds::ExternalGraphicPackChange> m_graphicPackChanges;
 	bool m_optionsWanted = false;
 	std::vector<std::pair<std::string, int>> m_optionChanges;
-	std::vector<std::string> m_amiiboScans;
+	std::vector<std::pair<std::string,bool>> m_amiiboScans;
+    std::string m_physicalAmiiboPath;
+    std::vector<uint8_t> m_physicalAmiiboBytes;
+    uint32_t m_amiiboWriteSerial=0;
 	// Under m_requestsMutex: which players were fed when last looked, and
 	// whether that has changed since TakePlayersFed() was last asked.
 	std::array<bool, ds::kExternalPlayers> m_playersFed{};

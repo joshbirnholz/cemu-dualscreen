@@ -669,13 +669,13 @@ namespace nfc
 		return &s_COSnfcModule;
 	}
 
-	bool TouchTagFromFile(const fs::path& filePath, uint32* nfcError)
+	bool TouchTagFromFile(const fs::path& filePath, uint32* nfcError,bool physical)
 	{
 		// Forward this request to nn_nfp, if the title initialized it
 		// TODO integrate nn_nfp/ntag/nfc
 		if (nnNfp_isInitialized())
 		{
-			return nnNfp_touchNfcTagFromFile(filePath, nfcError);
+			return nnNfp_touchNfcTagFromFile(filePath, nfcError,physical);
 		}
 
 		NFCContext* ctx = &gNFCContexts[0];

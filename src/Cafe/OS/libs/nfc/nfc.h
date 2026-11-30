@@ -90,5 +90,5 @@ namespace nfc
 
 	COSModule* GetModule();
 
-	bool TouchTagFromFile(const fs::path& filePath, uint32* nfcError);
+	bool TouchTagFromFile(const fs::path& filePath, uint32* nfcError,bool physical=false);
 }

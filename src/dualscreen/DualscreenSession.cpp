@@ -6,6 +6,7 @@
 #include "Cafe/HW/Latte/Core/Latte.h"
 
 #include <chrono>
+#include <thread>
 
 namespace
 {
@@ -77,7 +78,7 @@ void DualscreenSession::Start(int tvWidth, int tvHeight, int padWidth, int padHe
 		std::scoped_lock requests(m_requestsMutex);
 		if (m_requestHandler)
 			info.features |= ds::kExternalFeatureGraphicPacks | ds::kExternalFeatureOptions |
-							 ds::kExternalFeatureAmiibo | ds::kExternalFeatureAmiiboReading;
+							 ds::kExternalFeatureAmiibo | ds::kExternalFeatureAmiiboReading | ds::kExternalFeatureAmiiboWrite;
 	}
 
 	std::string error;
@@ -262,9 +263,10 @@ void DualscreenSession::Poll()
 			m_optionChanges.emplace_back(std::move(id), choice);
 			asked = true;
 		}
-		for (std::string path; m_producer.take_amiibo_scan(path);)
+		bool physical=false;
+        for (std::string path; m_producer.take_amiibo_scan(path,&physical);)
 		{
-			m_amiiboScans.push_back(std::move(path));
+			m_amiiboScans.emplace_back(std::move(path),physical);
 			asked = true;
 		}
 		// Which players anything is feeding: a change is the UI thread's to
@@ -797,14 +799,51 @@ bool DualscreenSession::TakePlayersFed(std::array<bool, ds::kExternalPlayers>& f
 	return true;
 }
 
-bool DualscreenSession::TakeAmiiboScan(std::string& path)
+bool DualscreenSession::TakeAmiiboScan(std::string& path,bool& physical)
 {
 	std::scoped_lock requests(m_requestsMutex);
 	if (m_amiiboScans.empty())
 		return false;
-	path = std::move(m_amiiboScans.front());
+	path = std::move(m_amiiboScans.front().first);
+    physical=m_amiiboScans.front().second;
 	m_amiiboScans.erase(m_amiiboScans.begin());
 	return true;
+}
+
+void DualscreenSession::RegisterPhysicalAmiibo(const std::string& path,const std::vector<uint8_t>& bytes)
+{
+    std::scoped_lock lock(m_mutex);
+    m_physicalAmiiboPath=bytes.size()==532?path:std::string(); m_physicalAmiiboBytes=bytes;
+}
+
+std::optional<bool> DualscreenSession::WritePhysicalAmiibo(const std::string& path,const std::vector<uint8_t>& bytes)
+{
+    uint32_t serial;
+    {
+        std::scoped_lock lock(m_mutex);
+        if(path!=m_physicalAmiiboPath || m_physicalAmiiboBytes.size()!=532) return std::nullopt;
+        if(!m_running || bytes.size()!=532) return false;
+        serial=++m_amiiboWriteSerial; if(!serial) serial=++m_amiiboWriteSerial;
+        if(!m_producer.send_amiibo_write(ds::ExternalAmiiboWrite{serial,path,m_physicalAmiiboBytes,bytes})) return false;
+    }
+    // A game may stop submitting GPU work while waiting for this call. Keep
+    // the existing serialized control link serviced from this waiting thread,
+    // rather than relying on another frame to carry the completion result.
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(60);
+    while(std::chrono::steady_clock::now()<deadline) {
+        Poll();
+        {
+            std::scoped_lock lock(m_mutex); bool success=false;
+            if(!m_running) return false;
+            if(m_producer.take_amiibo_write_result(serial,success)) {
+                if(success && path==m_physicalAmiiboPath) m_physicalAmiiboBytes=bytes;
+                cemuLog_log(LogType::Force,"Dualscreen: physical amiibo write {}",success?"verified":"failed or interrupted");
+                return success;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return false;
 }
 
 void DualscreenSession::SendAmiiboResult(ds::ExternalAmiiboResult result)
