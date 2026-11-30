@@ -19,10 +19,18 @@ DualscreenSession& DualscreenSession::instance()
 }
 
 DualscreenSession::~DualscreenSession() = default;
+void DualscreenSession::SetCameraWanted(bool wanted)
+{
+    if(m_cameraWanted.exchange(wanted,std::memory_order_relaxed)!=wanted)
+        cemuLog_log(LogType::Force,"Dualscreen: game camera {}",wanted?"opened":"closed");
+}
+
 bool DualscreenSession::ReadCamera(std::vector<uint8_t>& nv12,uint32_t& width,uint32_t& height)
 {
 	std::scoped_lock camera(m_cameraMutex);
-	return m_camera && m_camera->Picture(nv12,width,height);
+	const bool ready=m_camera && m_camera->Picture(nv12,width,height);
+    if(ready && !m_cameraImageLogged) { m_cameraImageLogged=true; cemuLog_log(LogType::Force,"Dualscreen: GamePad camera image is reaching the game"); }
+    return ready;
 }
 
 void DualscreenSession::SetSocketPath(std::string path)
@@ -106,7 +114,7 @@ void DualscreenSession::Start(int tvWidth, int tvHeight, int padWidth, int padHe
 	}
 	{
 		std::scoped_lock camera(m_cameraMutex);
-		m_camera=std::make_unique<DualscreenCameraInput>(); m_cameraRestart=0;
+		m_camera=std::make_unique<DualscreenCameraInput>(); m_cameraRestart=0; m_cameraImageLogged=false;
 	}
 	cemuLog_log(LogType::Force, "Dualscreen: handing screens over at {}", s_socketPath);
 }

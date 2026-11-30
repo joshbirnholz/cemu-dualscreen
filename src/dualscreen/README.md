@@ -107,3 +107,9 @@ Vulkan only. On OpenGL the frames are simply not handed over -- see
 When a game opens CAM, the negotiated external camera feature asks Dualscreen for its real GamePad’s camera. Complete H.264 frames arrive in bounded shared-memory slots; the control socket carries only slot announcements. `CameraInput` decodes on its own worker using ih264d, and CAM callbacks copy the newest NV12 picture with checked dimensions, pitch and guest buffer size. Camera loss requests an independent frame without touching the game-video stream. Closing the last camera or disconnecting stops capture; unavailable input produces black.
 
 `DualscreenCameraSmoke` runs in Linux and Windows release CI. Its generated solid-color fixtures (`tests/camera-red.h264` and `.p`) are created by Dualscreen’s `wup/tests/generate_camera_fixture.c`, using the private encoder and actual camera packet reconstruction. They contain no captured images. The decoder/header reconstruction is adapted from [ravensclawx/wup-cemu](https://github.com/ravensclawx/wup-cemu/tree/d709d34470550ab36eec5d7f8763a024daea299b).
+
+CAM frame-ready events follow the Wii U `CAMEventData.decode` ABI: surface pointer,
+camera handle, failure flag. The event’s second payload is the handle, not the
+buffer size; games such as Nintendo Land can reject callbacks with the wrong
+handle. First capture demand and the first decoded image reaching a game are
+logged once to aid physical-device verification.

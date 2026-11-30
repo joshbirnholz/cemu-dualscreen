@@ -56,16 +56,17 @@ namespace camera
 
 	struct CAMCallbackParam 
 	{
-		// type 0 - frame decoded | field1 - imagePtr, field2 - imageSize, field3 - ukn (0)
+		// CAMEventData.decode: surfaceBuffer, camera handle, failed (see wut camera.h).
 		// type 1 - ???
 
 
 		/* +0x0 */ uint32be type; // 0 -> Frame decoded
-		/* +0x4 */ uint32be field1;
-		/* +0x8 */ uint32be field2;
-		/* +0xC */ uint32be field3;
+		/* +0x4 */ uint32be surface;
+		/* +0x8 */ uint32be handle;
+		/* +0xC */ uint32be failed;
 	};
 
+	static_assert(sizeof(CAMCallbackParam)==0x10 && offsetof(CAMCallbackParam,handle)==0x08 && offsetof(CAMCallbackParam,failed)==0x0c);
 
 	#define CAM_ERROR_SUCCESS			0
 	#define CAM_ERROR_INVALID_HANDLE		-8
@@ -187,9 +188,9 @@ namespace camera
 			auto& targetSurface = camInstance->queue_targetSurfaces.front();
 			FillCameraSurface(targetSurface);
 			g_cameraHandlerParam->type = 0;
-			g_cameraHandlerParam->field1 = targetSurface.surfacePtr.GetMPTR();
-			g_cameraHandlerParam->field2 = targetSurface.surfaceSize;
-			g_cameraHandlerParam->field3 = 0;
+			g_cameraHandlerParam->surface = targetSurface.surfacePtr.GetMPTR();
+			g_cameraHandlerParam->handle = camInstance->handle;
+			g_cameraHandlerParam->failed = 0;
 			cemu_assert_debug(camInstance->handlerFunc != MPTR_NULL);
 			camInstance->queue_targetSurfaces.pop();
 			_lock.unlock();
