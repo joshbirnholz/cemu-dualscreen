@@ -1,6 +1,8 @@
 #include "Common/precompiled.h"
 #include "Cafe/OS/common/OSCommon.h"
 #include "camera.h"
+#include "dualscreen/DualscreenSession.h"
+#include "dualscreen/CameraInput.h"
 #include "Cafe/OS/RPL/rpl.h"
 #include "Cafe/OS/libs/coreinit/coreinit_Alarm.h"
 #include "Cafe/OS/libs/coreinit/coreinit_Time.h"
@@ -30,13 +32,27 @@ namespace camera
 	{
 		/* +0x00 */ uint32be surfaceSize;
 		/* +0x04 */ MEMPTR<void> surfacePtr;
-		/* +0x08 */ uint32be ukn08;
-		/* +0x0C */ uint32be ukn0C;
-		/* +0x10 */ uint32be ukn10;
-		/* +0x14 */ uint32be ukn14;
-		/* +0x18 */ uint32be ukn18;
-		/* +0x1C */ uint32be ukn1C;
+		/* +0x08 */ uint32be height;
+		/* +0x0C */ uint32be width;
+		/* +0x10 */ uint32be pitch;
+		/* +0x14 */ uint32be alignment;
+		/* +0x18 */ uint32be tileMode;
+		/* +0x1C */ uint32be pixelFormat;
 	};
+
+	void FillCameraSurface(const CAMTargetSurface& surface)
+	{
+		if(surface.tileMode || surface.pixelFormat || !surface.surfacePtr) return;
+		const uint32_t width=surface.width ? static_cast<uint32_t>(surface.width) : 640;
+		const uint32_t height=surface.height ? static_cast<uint32_t>(surface.height) : 480;
+		const uint32_t pitch=surface.pitch ? static_cast<uint32_t>(surface.pitch) : 768;
+		const uint64_t bytes=static_cast<uint64_t>(pitch)*height*3/2;
+		if(static_cast<uint64_t>(surface.surfacePtr.GetMPTR())+bytes>UINT64_C(0x100000000)) return;
+		static std::vector<uint8_t> picture;
+		uint32_t sw=0,sh=0;
+		if(!DualscreenSession::instance().ReadCamera(picture,sw,sh)) { picture.clear(); sw=sh=0; }
+		dualscreen_copy_camera(picture,sw,sh,static_cast<uint8_t*>(surface.surfacePtr.GetPtr()),surface.surfaceSize,width,height,pitch);
+	}
 
 	struct CAMCallbackParam 
 	{
@@ -86,19 +102,23 @@ namespace camera
 
 		bool OpenCam()
 		{
+			std::unique_lock<std::recursive_mutex> lock(g_mutex_camera);
 			if (isOpen)
 				return false;
 			isOpen = true;
 			g_activeCameraInstances.push_back(this);
+			DualscreenSession::instance().SetCameraWanted(true);
 			return true;
 		}
 
 		bool CloseCam()
 		{
+			std::unique_lock<std::recursive_mutex> lock(g_mutex_camera);
 			if (!isOpen)
 				return false;
 			isOpen = false;
 			vectorRemoveByValue(g_activeCameraInstances, this);
+			DualscreenSession::instance().SetCameraWanted(!g_activeCameraInstances.empty());
 			return true;
 		}
 
@@ -165,6 +185,7 @@ namespace camera
 			if (camInstance->queue_targetSurfaces.empty())
 				continue;
 			auto& targetSurface = camInstance->queue_targetSurfaces.front();
+			FillCameraSurface(targetSurface);
 			g_cameraHandlerParam->type = 0;
 			g_cameraHandlerParam->field1 = targetSurface.surfacePtr.GetMPTR();
 			g_cameraHandlerParam->field2 = targetSurface.surfaceSize;
@@ -239,7 +260,11 @@ namespace camera
 
 	void reset()
 	{
-		g_cameraCounter = 0;
+		std::unique_lock<std::recursive_mutex> lock(g_mutex_camera);
+		if(g_cameraCounter) coreinit::OSCancelAlarm(g_alarm_camera.GetPtr());
+		for(auto* instance:g_table_cameraHandles) if(instance) delete instance;
+		g_table_cameraHandles.clear(); g_activeCameraInstances.clear();
+		g_cameraCounter=0; DualscreenSession::instance().SetCameraWanted(false);
 	}
 
 	class : public COSModule
@@ -269,7 +294,7 @@ namespace camera
 			}
 			else if (reason == coreinit::RplEntryReason::Unloaded)
 			{
-				// todo
+				reset();
 			}
 		}
 	}s_COScameraModule;
