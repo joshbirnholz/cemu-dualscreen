@@ -40,8 +40,18 @@ namespace camera
 		/* +0x1C */ uint32be pixelFormat;
 	};
 
+	// What the game asks for, logged once per camera session: it tells a game that never submits a surface, or one
+	// in a layout we don't fill, apart from a GamePad that sends no picture.
+	bool g_surfaceLogged = false;
+
 	void FillCameraSurface(const CAMTargetSurface& surface)
 	{
+		const bool logSurface = !g_surfaceLogged;
+		g_surfaceLogged = true;
+		if (logSurface)
+			cemuLog_log(LogType::Force, "Dualscreen: game camera surface {}x{} pitch {} size {} tile mode {} format {}",
+				(uint32)surface.width, (uint32)surface.height, (uint32)surface.pitch, (uint32)surface.surfaceSize,
+				(uint32)surface.tileMode, (uint32)surface.pixelFormat);
 		if(surface.tileMode || surface.pixelFormat || !surface.surfacePtr) return;
 		const uint32_t width=surface.width ? static_cast<uint32_t>(surface.width) : 640;
 		const uint32_t height=surface.height ? static_cast<uint32_t>(surface.height) : 480;
@@ -51,7 +61,9 @@ namespace camera
 		static std::vector<uint8_t> picture;
 		uint32_t sw=0,sh=0;
 		if(!DualscreenSession::instance().ReadCamera(picture,sw,sh)) { picture.clear(); sw=sh=0; }
-		dualscreen_copy_camera(picture,sw,sh,static_cast<uint8_t*>(surface.surfacePtr.GetPtr()),surface.surfaceSize,width,height,pitch);
+		const bool filled=dualscreen_copy_camera(picture,sw,sh,static_cast<uint8_t*>(surface.surfacePtr.GetPtr()),surface.surfaceSize,width,height,pitch);
+		if (logSurface && !filled)
+			cemuLog_log(LogType::Force, "Dualscreen: game camera surface was not filled (unexpected size)");
 	}
 
 	struct CAMCallbackParam 
@@ -202,6 +214,8 @@ namespace camera
 
 	sint32 CAMInit(uint32 cameraId, CAMInitInfo_t* camInitInfo, uint32be* error)
 	{
+		cemuLog_log(LogType::Force, "Dualscreen: game set up camera {} ({}x{}, {} fps mode)", cameraId,
+			(uint32)camInitInfo->height, (uint32)camInitInfo->width, (uint32)camInitInfo->fps); // (wut: +0x04 height, +0x08 width)
 		CameraInstance* camInstance = new CameraInstance(camInitInfo->width, camInitInfo->height, camInitInfo->handlerFuncPtr);
 		*error = 0; // Hunter's Trophy 2 will fail to boot if we don't set this
 		std::unique_lock<std::recursive_mutex> _lock(g_mutex_camera);
@@ -236,6 +250,7 @@ namespace camera
 		if (!camInstance)
 			return CAM_ERROR_INVALID_HANDLE;
 		camInstance->OpenCam();
+		g_surfaceLogged = false;
 		return CAM_ERROR_SUCCESS;
 	}
 
