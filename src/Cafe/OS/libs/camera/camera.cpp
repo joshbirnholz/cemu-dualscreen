@@ -10,6 +10,7 @@
 
 namespace camera
 {
+	void ResetCameraStates();
 
 	struct CAMInitInfo_t
 	{
@@ -221,6 +222,7 @@ namespace camera
 		std::unique_lock<std::recursive_mutex> _lock(g_mutex_camera);
 		if (g_cameraCounter == 0)
 		{
+			ResetCameraStates();
 			coreinit::OSCreateAlarm(g_alarm_camera.GetPtr());
 			coreinit::OSSetPeriodicAlarm(g_alarm_camera.GetPtr(), coreinit::OSGetTime(), (uint64)ESPRESSO_TIMER_CLOCK / 60ull, RPLLoader_MakePPCCallable(ppcCAMUpdate60));
 		}
@@ -263,6 +265,90 @@ namespace camera
 		return CAM_ERROR_SUCCESS;
 	}
 
+	// CAMGetState / CAMSetState / CAMGetStateInfo (names and state numbers as libcafe's camera.h). Cemu did not
+	// export these, so a game that checks the GamePad's camera is attached (CAM_STATE_DRC_CONNECTION_STATE) read
+	// nothing back, took the camera as missing and never opened it (Nintendo Land's Mario Chase: an empty circle).
+	enum : uint32
+	{
+		CAM_STATE_DEVICE_POWER_MODE = 0,
+		CAM_STATE_AUTO_EXPOSURE_MODE = 1,
+		CAM_STATE_POWER_LINE_FREQUENCY = 6,
+		CAM_STATE_DRC_CONNECTION_STATE = 15,
+		CAM_STATE_GENERATE_KEY_FRAME = 16,
+		CAM_STATE_COUNT = 17,
+	};
+	#define CAM_ERROR_INVALID_ARG -1
+
+	struct CAMStateInfo
+	{
+		uint32be max;
+		uint32be min;
+		uint32be res;
+	};
+
+	std::array<sint32, CAM_STATE_COUNT> g_camStates{};
+	uint32 g_camStatesLogged = 0;
+
+	void ResetCameraStates()
+	{
+		g_camStates.fill(128); // (the picture controls: mid-range)
+		g_camStates[CAM_STATE_DEVICE_POWER_MODE] = 1;
+		g_camStates[CAM_STATE_AUTO_EXPOSURE_MODE] = 1;
+		g_camStates[CAM_STATE_POWER_LINE_FREQUENCY] = 2;
+		g_camStates[CAM_STATE_DRC_CONNECTION_STATE] = 1;
+		g_camStates[CAM_STATE_GENERATE_KEY_FRAME] = 0;
+		g_camStatesLogged = 0;
+	}
+
+	void LogCameraState(const char* call, uint32 state, sint32 value)
+	{
+		if (state >= CAM_STATE_COUNT || (g_camStatesLogged & (1u << state)))
+			return;
+		g_camStatesLogged |= 1u << state;
+		cemuLog_log(LogType::Force, "Dualscreen: game camera {} state {} = {}", call, state, value);
+	}
+
+	sint32 CAMGetState(sint32 camHandle, uint32 state, uint32be* value)
+	{
+		std::unique_lock<std::recursive_mutex> _lock(g_mutex_camera);
+		if (!GetCameraInstanceByHandle(camHandle))
+			return CAM_ERROR_INVALID_HANDLE;
+		if (state >= CAM_STATE_COUNT || !value)
+			return CAM_ERROR_INVALID_ARG;
+		*value = (uint32)g_camStates[state];
+		LogCameraState("reads", state, g_camStates[state]);
+		return CAM_ERROR_SUCCESS;
+	}
+
+	sint32 CAMSetState(sint32 camHandle, uint32 state, uint32be* value)
+	{
+		std::unique_lock<std::recursive_mutex> _lock(g_mutex_camera);
+		if (!GetCameraInstanceByHandle(camHandle))
+			return CAM_ERROR_INVALID_HANDLE;
+		if (state >= CAM_STATE_COUNT || !value)
+			return CAM_ERROR_INVALID_ARG;
+		LogCameraState("sets", state, (sint32)(uint32)*value);
+		if (state == CAM_STATE_GENERATE_KEY_FRAME || state == CAM_STATE_DRC_CONNECTION_STATE)
+			return CAM_ERROR_SUCCESS; // (not settings: a keyframe request, and the GamePad's own state)
+		g_camStates[state] = (sint32)(uint32)*value;
+		return CAM_ERROR_SUCCESS;
+	}
+
+	sint32 CAMGetStateInfo(sint32 camHandle, uint32 state, CAMStateInfo* info)
+	{
+		std::unique_lock<std::recursive_mutex> _lock(g_mutex_camera);
+		if (!GetCameraInstanceByHandle(camHandle))
+			return CAM_ERROR_INVALID_HANDLE;
+		if (state >= CAM_STATE_COUNT || !info)
+			return CAM_ERROR_INVALID_ARG;
+		info->min = 0;
+		info->max = state == CAM_STATE_DRC_CONNECTION_STATE || state == CAM_STATE_DEVICE_POWER_MODE ||
+			state == CAM_STATE_AUTO_EXPOSURE_MODE || state == CAM_STATE_GENERATE_KEY_FRAME ? 1 :
+			state == CAM_STATE_POWER_LINE_FREQUENCY ? 2 : 255;
+		info->res = 1;
+		return CAM_ERROR_SUCCESS;
+	}
+
 	sint32 CAMSubmitTargetSurface(sint32 camHandle, CAMTargetSurface* targetSurface)
 	{
 		CameraInstance* camInstance = GetCameraInstanceByHandle(camHandle);
@@ -281,6 +367,7 @@ namespace camera
 		for(auto* instance:g_table_cameraHandles) if(instance) delete instance;
 		g_table_cameraHandles.clear(); g_activeCameraInstances.clear();
 		g_cameraCounter=0; DualscreenSession::instance().SetCameraWanted(false);
+		ResetCameraStates();
 	}
 
 	class : public COSModule
@@ -300,6 +387,9 @@ namespace camera
 			cafeExportRegister("camera", CAMOpen, LogType::Placeholder);
 			cafeExportRegister("camera", CAMClose, LogType::Placeholder);
 			cafeExportRegister("camera", CAMSubmitTargetSurface, LogType::Placeholder);
+			cafeExportRegister("camera", CAMGetState, LogType::Placeholder);
+			cafeExportRegister("camera", CAMSetState, LogType::Placeholder);
+			cafeExportRegister("camera", CAMGetStateInfo, LogType::Placeholder);
 		};
 
 		void rpl_entry(uint32 moduleHandle, coreinit::RplEntryReason reason) override
