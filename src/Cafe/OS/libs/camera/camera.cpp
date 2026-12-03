@@ -228,11 +228,13 @@ namespace camera
 		}
 		g_cameraCounter++;
 
+		cemuLog_log(LogType::Force, "Dualscreen: camera handle {} is ready", camInstance->handle);
 		return camInstance->handle;
 	}
 
 	sint32 CAMExit(sint32 camHandle)
 	{
+		cemuLog_log(LogType::Force, "Dualscreen: game shuts camera handle {} down", camHandle);
 		CameraInstance* camInstance = GetCameraInstanceByHandle(camHandle);
 		if (!camInstance)
 			return CAM_ERROR_INVALID_HANDLE;
@@ -249,6 +251,7 @@ namespace camera
 	sint32 CAMOpen(sint32 camHandle)
 	{
 		CameraInstance* camInstance = GetCameraInstanceByHandle(camHandle);
+		cemuLog_log(LogType::Force, "Dualscreen: game opens camera handle {}{}", camHandle, camInstance ? "" : " (unknown handle)");
 		if (!camInstance)
 			return CAM_ERROR_INVALID_HANDLE;
 		camInstance->OpenCam();
