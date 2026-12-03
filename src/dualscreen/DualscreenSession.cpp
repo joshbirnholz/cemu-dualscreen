@@ -86,7 +86,8 @@ void DualscreenSession::Start(int tvWidth, int tvHeight, int padWidth, int padHe
 		std::scoped_lock requests(m_requestsMutex);
 		if (m_requestHandler)
 			info.features |= ds::kExternalFeatureGraphicPacks | ds::kExternalFeatureOptions |
-							 ds::kExternalFeatureAmiibo | ds::kExternalFeatureAmiiboReading | ds::kExternalFeatureAmiiboWrite;
+							 ds::kExternalFeatureAmiibo | ds::kExternalFeatureAmiiboReading | ds::kExternalFeatureAmiiboWrite |
+							 ds::kExternalFeatureRealWiimotes;
 	}
 
 	std::string error;
@@ -863,6 +864,22 @@ void DualscreenSession::SendOptions(const std::vector<ds::ExternalOption>& optio
 	if (!m_running)
 		return;
 	m_producer.send_options(options);
+}
+
+void DualscreenSession::SendRealWiimotes(const std::vector<ds::ExternalRealWiimote>& wiimotes)
+{
+	std::scoped_lock lock(m_mutex);
+	if (!m_running)
+		return;
+	m_producer.send_real_wiimotes(wiimotes);
+}
+
+std::array<uint32_t, ds::kExternalPlayers> DualscreenSession::RealWiimotePlayers()
+{
+	std::scoped_lock lock(m_mutex);
+	if (!m_running)
+		return {};
+	return m_producer.real_wiimote_players();
 }
 
 bool DualscreenSession::TakePlayersFed(std::array<bool, ds::kExternalPlayers>& fed, bool& attached)
