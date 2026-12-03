@@ -812,7 +812,6 @@ namespace coreinit
 	// UpdateSystemMessageQueue() runs on whichever core asks for a message.
 	std::atomic<bool> s_transitionToBackground = false;
 	std::atomic<bool> s_transitionToForeground = false;
-	std::atomic<bool> s_sendHomeButtonDenied = false;
 	// When the game last asked for a system message, in milliseconds on the
 	// steady clock; 0 for never. A game that handles the HOME Menu asks every
 	// frame. One that has not asked for a second will not hear it is to
@@ -884,8 +883,11 @@ namespace coreinit
 		if (s_homeButtonMenuSetByGame && !g_homeButtonMenuEnabled)
 		{
 			// What the console does while a game has the HOME Menu turned
-			// off, which games do while saving.
-			s_sendHomeButtonDenied = true;
+			// off, which games do while saving and loading. The game is not
+			// told the HOME button was denied, as a console would: Nintendo
+			// Land, told so while it was starting, never turned its HOME Menu
+			// back on, so every later menu was refused too. Dualscreen says
+			// so itself.
 			cemuLog_log(LogType::Force, "Dualscreen: the game can't be paused right now");
 			DualscreenSession::instance().ReportPauseState(ds::ExternalPauseState::Refused);
 			return;
@@ -969,14 +971,6 @@ namespace coreinit
 		cemu_assert_debug(!__OSHasSchedulerLock());
 		// normally syscall 0x2E is used to get the next message
 		// for now we just have some preliminary logic here to allow a fake transition to background & foreground
-		if(s_sendHomeButtonDenied.exchange(false))
-		{
-			OSMessage msg{};
-			msg.data0 = stdx::to_underlying(SysMessageId::HomeButtonDenied);
-			if(!OSSendMessage(coreinit::OSGetSystemMessageQueue(), &msg, 0))
-				s_sendHomeButtonDenied = true;
-			return;
-		}
 		// Taken rather than read, so a Dualscreen request withdrawn at the
 		// same moment is either sent here or withdrawn there, never both.
 		if(s_transitionToBackground.exchange(false))
@@ -1052,7 +1046,6 @@ namespace coreinit
 		s_forwardConsoleLogs = LaunchSettings::ForwardConsoleLogging();
 		s_transitionToBackground = false;
 		s_transitionToForeground = false;
-		s_sendHomeButtonDenied = false;
 		s_homeButtonMenuSetByGame = false;
 		s_systemMessagesReadAtMs = 0;
 		{
