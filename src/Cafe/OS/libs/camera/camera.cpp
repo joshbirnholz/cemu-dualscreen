@@ -4,6 +4,7 @@
 #include "dualscreen/DualscreenSession.h"
 #include "dualscreen/CameraInput.h"
 #include "Cafe/OS/RPL/rpl.h"
+#include "Cafe/OS/RPL/rpl_structs.h"
 #include "Cafe/OS/libs/coreinit/coreinit_Alarm.h"
 #include "Cafe/OS/libs/coreinit/coreinit_Time.h"
 #include "Cafe/HW/Espresso/PPCCallback.h"
@@ -311,8 +312,124 @@ namespace camera
 		return CAM_ERROR_SUCCESS;
 	}
 
+	// Dualscreen diagnostics, once a run: the game's own code around its camera calls, so what Nintendo Land
+	// waits for before it opens the camera can be read from an ordinary log. Logged: the callers of the first
+	// CAMClose (from the stack) and every place in the game's code that calls CAMOpen, each as the function's
+	// words in hex from its prologue.
+	bool g_codeDumped = false;
+
+	uint32 FinalBranchWord(uint32 target)
+	{
+		uint32 word = memory_readU32(target);
+		if ((word >> 26) == 18 && (word & 3) == 0) // b (one hop: a trampoline)
+		{
+			sint32 offset = (sint32)(word & 0x03FFFFFC);
+			if (offset & 0x02000000)
+				offset -= 0x04000000;
+			const uint32 next = target + offset;
+			if (next < 0x01000000 || next >= 0x10000000)
+				return 0;
+			word = memory_readU32(next);
+		}
+		return word;
+	}
+
+	bool InGameText(uint32 address)
+	{
+		RPLModule** modules = RPLLoader_GetModuleList();
+		for (sint32 i = 0; i < RPLLoader_GetModuleCount(); i++)
+		{
+			const uint32 base = modules[i]->regionMappingBase_text.GetMPTR();
+			if (address >= base && address < base + modules[i]->regionSize_text)
+				return true;
+		}
+		return false;
+	}
+
+	void DumpGameFunction(const char* what, uint32 site)
+	{
+		if (!InGameText(site))
+		{
+			cemuLog_log(LogType::Force, "Dualscreen code: {} at 0x{:08x} is outside the game's code", what, site);
+			return;
+		}
+		uint32 start = site & ~3u;
+		for (uint32 back = 0; back < 0x2000 && InGameText(start - 4); back += 4)
+		{
+			if ((memory_readU32(start) & 0xFFFF0000) == 0x94210000) // stwu r1,-n(r1): the prologue
+				break;
+			start -= 4;
+		}
+		uint32 end = std::min<uint32>(site + 0x600, start + 0x2000);
+		cemuLog_log(LogType::Force, "Dualscreen code: {} at 0x{:08x}, function from 0x{:08x}", what, site, start);
+		for (uint32 address = start; address < end && InGameText(address); address += 32)
+		{
+			std::string line = fmt::format("Dualscreen code 0x{:08x}:", address);
+			for (uint32 i = 0; i < 32; i += 4)
+				line += fmt::format(" {:08x}", memory_readU32(address + i));
+			cemuLog_log(LogType::Force, "{}", line);
+		}
+	}
+
+	void DumpCameraCode(PPCInterpreter_t* hCPU)
+	{
+		if (g_codeDumped)
+			return;
+		g_codeDumped = true;
+		// the callers of this CAMClose, from the stack's back chain
+		DumpGameFunction("CAMClose called from", hCPU->spr.LR - 4);
+		uint32 sp = hCPU->gpr[1];
+		for (int depth = 1; depth <= 3 && sp; depth++)
+		{
+			const uint32 previous = memory_readU32(sp);
+			if (!previous || previous <= sp || previous - sp > 0x100000)
+				break;
+			const uint32 lr = memory_readU32(previous + 4);
+			cemuLog_log(LogType::Force, "Dualscreen code: caller {} returns to 0x{:08x}", depth, lr);
+			if (depth <= 2)
+				DumpGameFunction(depth == 1 ? "its caller" : "that one's caller", lr - 4);
+			sp = previous;
+		}
+		// every bl in the game's code that ends at CAMOpen, CAMClose or CAMSubmitTargetSurface
+		const sint32 openIndex = osLib_getFunctionIndex("camera", "CAMOpen");
+		const sint32 closeIndex = osLib_getFunctionIndex("camera", "CAMClose");
+		const sint32 submitIndex = osLib_getFunctionIndex("camera", "CAMSubmitTargetSurface");
+		cemuLog_log(LogType::Force, "Dualscreen code: CAMOpen is HLE {}, CAMClose {}, CAMSubmitTargetSurface {}", openIndex, closeIndex, submitIndex);
+		int found = 0;
+		RPLModule** modules = RPLLoader_GetModuleList();
+		for (sint32 m = 0; m < RPLLoader_GetModuleCount(); m++)
+		{
+			const uint32 base = modules[m]->regionMappingBase_text.GetMPTR();
+			const uint32 size = modules[m]->regionSize_text;
+			cemuLog_log(LogType::Force, "Dualscreen code: module {} text 0x{:08x} size 0x{:x}", modules[m]->moduleName, base, size);
+			for (uint32 address = base; address + 4 <= base + size; address += 4)
+			{
+				const uint32 word = memory_readU32(address);
+				if ((word >> 26) != 18 || (word & 3) != 1) // bl
+					continue;
+				sint32 offset = (sint32)(word & 0x03FFFFFC);
+				if (offset & 0x02000000)
+					offset -= 0x04000000;
+				const uint32 target = address + offset;
+				if (target >= 0x10000000 || target < 0x01000000)
+					continue;
+				const uint32 reached = FinalBranchWord(target);
+				if ((reached >> 26) != 1)
+					continue;
+				const sint32 index = (sint32)(reached & 0xFFFF);
+				const char* name = index == openIndex ? "CAMOpen" : index == closeIndex ? "CAMClose" : index == submitIndex ? "CAMSubmitTargetSurface" : nullptr;
+				if (!name)
+					continue;
+				cemuLog_log(LogType::Force, "Dualscreen code: {} is called at 0x{:08x}", name, address);
+				if (index == openIndex && found++ < 4)
+					DumpGameFunction("CAMOpen called", address);
+			}
+		}
+	}
+
 	sint32 CAMClose(sint32 camHandle)
 	{
+		DumpCameraCode(PPCInterpreter_getCurrentInstance());
 		CameraInstance* camInstance = GetCameraInstanceByHandle(camHandle);
 		if (!g_closeLogged) // (Nintendo Land closes it every frame while it doesn't want it)
 			cemuLog_log(LogType::Force, "Dualscreen: game closes camera handle {}{}", camHandle, camInstance ? "" : " (unknown handle)");
