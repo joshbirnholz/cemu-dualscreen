@@ -397,6 +397,7 @@ namespace camera
 
 		void rpl_entry(uint32 moduleHandle, coreinit::RplEntryReason reason) override
 		{
+			cemuLog_log(LogType::Force, "Dualscreen: camera library {}", reason == coreinit::RplEntryReason::Loaded ? "loaded" : "unloaded");
 			if (reason == coreinit::RplEntryReason::Loaded)
 			{
 				reset();
