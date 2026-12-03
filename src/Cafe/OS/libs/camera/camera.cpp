@@ -174,13 +174,31 @@ namespace camera
 		}
 	};
 
-	sint32 CAMGetMemReq(void* ukn)
+	struct CAMStreamInfo
 	{
-		return 1 * 1024; // always return 1KB
+		/* +0x00 */ uint32be type;
+		/* +0x04 */ uint32be height;
+		/* +0x08 */ uint32be width;
+	};
+
+	// What the real library asks for (decaf's figure): ten bytes a pixel plus its own blocks. Cemu answered 1 KB,
+	// which a game that checks the work memory against the picture's size may take as a camera it cannot use.
+	sint32 CAMGetMemReq(CAMStreamInfo* streamInfo)
+	{
+		if (!streamInfo)
+		{
+			cemuLog_log(LogType::Force, "Dualscreen: game asks the camera's memory size without a picture size");
+			return -1;
+		}
+		const sint32 size = (sint32)((uint32)streamInfo->width * (uint32)streamInfo->height * 10 + 2 * 0x14 + 0x5400);
+		cemuLog_log(LogType::Force, "Dualscreen: game asks the camera's memory size for {}x{} (type {}): {} bytes",
+			(uint32)streamInfo->width, (uint32)streamInfo->height, (uint32)streamInfo->type, size);
+		return size;
 	}
 
 	sint32 CAMCheckMemSegmentation(void* base, uint32 size)
 	{
+		cemuLog_log(LogType::Force, "Dualscreen: game checks the camera's memory ({} bytes)", size);
 		return CAM_ERROR_SUCCESS; // always return success
 	}
 
@@ -215,8 +233,9 @@ namespace camera
 
 	sint32 CAMInit(uint32 cameraId, CAMInitInfo_t* camInitInfo, uint32be* error)
 	{
-		cemuLog_log(LogType::Force, "Dualscreen: game set up camera {} ({}x{}, {} fps mode)", cameraId,
-			(uint32)camInitInfo->height, (uint32)camInitInfo->width, (uint32)camInitInfo->fps); // (wut: +0x04 height, +0x08 width)
+		cemuLog_log(LogType::Force, "Dualscreen: game set up camera {} ({}x{}, {} fps mode, {} bytes of memory, GamePad forced {})", cameraId,
+			(uint32)camInitInfo->height, (uint32)camInitInfo->width, (uint32)camInitInfo->fps, (uint32)camInitInfo->workMemorySize,
+			(uint32)camInitInfo->ukn18); // (wut: +0x04 height, +0x08 width, +0x18 forceDrc)
 		CameraInstance* camInstance = new CameraInstance(camInitInfo->width, camInitInfo->height, camInitInfo->handlerFuncPtr);
 		*error = 0; // Hunter's Trophy 2 will fail to boot if we don't set this
 		std::unique_lock<std::recursive_mutex> _lock(g_mutex_camera);
@@ -262,6 +281,7 @@ namespace camera
 	sint32 CAMClose(sint32 camHandle)
 	{
 		CameraInstance* camInstance = GetCameraInstanceByHandle(camHandle);
+		cemuLog_log(LogType::Force, "Dualscreen: game closes camera handle {}{}", camHandle, camInstance ? "" : " (unknown handle)");
 		if (!camInstance)
 			return CAM_ERROR_INVALID_HANDLE;
 		camInstance->CloseCam();

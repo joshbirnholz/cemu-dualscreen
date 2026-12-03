@@ -769,6 +769,12 @@ uint32 rpl_mapHLEImport(RPLModule* rplLoaderContext, const char* rplName, const 
 	}
 	// find import in list of known exports
 	sint32 functionIndex = osLib_getFunctionIndex(libName, funcName);
+	// (Dualscreen: which camera calls a game links, and every call Cemu lacks, before any is made -- a game that
+	// checks something once and then never opens the GamePad camera shows what it looked at)
+	if (strcmp(libName, "camera") == 0)
+		cemuLog_log(LogType::Force, "Dualscreen: the game links camera.{}{}", funcName, functionIndex >= 0 ? "" : " (Cemu lacks it)");
+	else if (functionIndex < 0 && functionMustExist)
+		cemuLog_log(LogType::Force, "Dualscreen: the game links {}.{}, which Cemu lacks", libName, funcName);
 	if (functionIndex >= 0)
 	{
 		MPTR codeAddr = memory_getVirtualOffsetFromPointer(RPLLoader_AllocateTrampolineCodeSpace(4));
