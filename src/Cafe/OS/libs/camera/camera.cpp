@@ -111,6 +111,7 @@ namespace camera
 		uint32 width;
 		uint32 height;
 		bool isOpen{false};
+		bool attachSent{false};
 		std::queue<CAMTargetSurface> queue_targetSurfaces;
 		MPTR handlerFunc;
 
@@ -202,8 +203,39 @@ namespace camera
 		return CAM_ERROR_SUCCESS; // always return success
 	}
 
+	bool g_closeLogged = false;
+
+	// The real library tells the game through its event handler that the GamePad's camera is there (event 1,
+	// CAMERA_DRC_DETACH, with connected TRUE; detaching sends it with FALSE). Nintendo Land links neither
+	// CAMGetState nor anything else to ask, keeps closing the camera every frame in the Plaza and, in Mario Chase,
+	// stops closing it but never opens it: it waits to hear the GamePad's camera is attached.
+	void SendCameraAttached()
+	{
+		std::vector<std::pair<sint32, MPTR>> pending;
+		{
+			std::unique_lock<std::recursive_mutex> _lock(g_mutex_camera);
+			for (CameraInstance* camInstance : g_table_cameraHandles)
+			{
+				if (!camInstance || camInstance->attachSent || camInstance->handlerFunc == MPTR_NULL)
+					continue;
+				camInstance->attachSent = true;
+				pending.emplace_back(camInstance->handle, camInstance->handlerFunc);
+			}
+		}
+		for (auto& [handle, handlerFunc] : pending)
+		{
+			cemuLog_log(LogType::Force, "Dualscreen: telling the game the GamePad camera on handle {} is attached", handle);
+			g_cameraHandlerParam->type = 1;
+			g_cameraHandlerParam->surface = 1; // (CAMEventData.detach.connected)
+			g_cameraHandlerParam->handle = handle;
+			g_cameraHandlerParam->failed = 0;
+			PPCCoreCallback(handlerFunc, g_cameraHandlerParam.GetPtr());
+		}
+	}
+
 	void ppcCAMUpdate60(PPCInterpreter_t* hCPU)
 	{
+		SendCameraAttached();
 		// update all open camera instances
 		size_t numCamInstances = g_activeCameraInstances.size();
 		//for (auto& itr : g_activeCameraInstances)
@@ -275,13 +307,16 @@ namespace camera
 			return CAM_ERROR_INVALID_HANDLE;
 		camInstance->OpenCam();
 		g_surfaceLogged = false;
+		g_closeLogged = false;
 		return CAM_ERROR_SUCCESS;
 	}
 
 	sint32 CAMClose(sint32 camHandle)
 	{
 		CameraInstance* camInstance = GetCameraInstanceByHandle(camHandle);
-		cemuLog_log(LogType::Force, "Dualscreen: game closes camera handle {}{}", camHandle, camInstance ? "" : " (unknown handle)");
+		if (!g_closeLogged) // (Nintendo Land closes it every frame while it doesn't want it)
+			cemuLog_log(LogType::Force, "Dualscreen: game closes camera handle {}{}", camHandle, camInstance ? "" : " (unknown handle)");
+		g_closeLogged = true;
 		if (!camInstance)
 			return CAM_ERROR_INVALID_HANDLE;
 		camInstance->CloseCam();
