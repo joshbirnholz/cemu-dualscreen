@@ -833,6 +833,47 @@ void put_game_dialog(std::vector<uint8_t>& out, const ExternalGameDialog& dialog
     put_u32(out, dialog.max_length);
 }
 
+// No one pairs more Wii Remotes than a Wii U's players, and twice that is a
+// peer that has lost its place.
+constexpr uint8_t kMaxRealWiimotes = 16;
+constexpr std::size_t kRealWiimoteBytes = 14;
+
+void put_real_wiimotes(std::vector<uint8_t>& out, const std::vector<ExternalRealWiimote>& wiimotes) {
+    const std::size_t count = std::min<std::size_t>(wiimotes.size(), kMaxRealWiimotes);
+    out.push_back(static_cast<uint8_t>(count));
+    for (std::size_t index = 0; index < count; ++index) {
+        const ExternalRealWiimote& wiimote = wiimotes[index];
+        put_u32(out, wiimote.id);
+        out.push_back(static_cast<uint8_t>(wiimote.attachment));
+        out.push_back(wiimote.motion_plus ? 1u : 0u);
+        put_u32(out, wiimote.buttons);
+        put_u16(out, static_cast<uint16_t>(wiimote.stick_x));
+        put_u16(out, static_cast<uint16_t>(wiimote.stick_y));
+    }
+}
+
+bool read_real_wiimotes(const std::vector<uint8_t>& body, std::vector<ExternalRealWiimote>& out) {
+    if (body.empty() || body[0] > kMaxRealWiimotes) return false;
+    const std::size_t count = body[0];
+    if (body.size() < 1 + count * kRealWiimoteBytes) return false;
+    std::vector<ExternalRealWiimote> wiimotes;
+    const uint8_t* at = body.data() + 1;
+    for (std::size_t index = 0; index < count; ++index, at += kRealWiimoteBytes) {
+        ExternalRealWiimote wiimote;
+        wiimote.id = read_u32(at);
+        wiimote.attachment = at[4] <= static_cast<uint8_t>(ExternalRealWiimote::Attachment::Classic)
+                                 ? static_cast<ExternalRealWiimote::Attachment>(at[4])
+                                 : ExternalRealWiimote::Attachment::None;
+        wiimote.motion_plus = at[5] != 0u;
+        wiimote.buttons = read_u32(at + 6);
+        wiimote.stick_x = static_cast<int16_t>(read_u16(at + 10));
+        wiimote.stick_y = static_cast<int16_t>(read_u16(at + 12));
+        if (wiimote.id != 0u) wiimotes.push_back(wiimote);
+    }
+    out = std::move(wiimotes);
+    return true;
+}
+
 bool read_game_dialog(const std::vector<uint8_t>& body, ExternalGameDialog& out) {
     BodyReader reader{body};
     const uint8_t kind = reader.u8();
@@ -1036,6 +1077,9 @@ void ExternalFrameLink::close() {
     amiibo_reading_.reset(); amiibo_writes_.clear();
     sent_game_dialogs_wanted_.reset();
     game_dialog_.reset();
+    // A producer's remotes are its own, and go with it.
+    real_wiimotes_.clear();
+    sent_real_wiimote_players_.reset();
 }
 
 bool ExternalFrameLink::accept_peer(std::string* error) {
@@ -1071,6 +1115,8 @@ bool ExternalFrameLink::accept_peer(std::string* error) {
     amiibo_reading_.reset(); amiibo_writes_.clear();
     sent_game_dialogs_wanted_.reset();
     game_dialog_.reset();
+    real_wiimotes_.clear();
+    sent_real_wiimote_players_.reset();
     // The memory goes over first, before anything is said about it, so a
     // producer never has to handle a frame announcement for memory it cannot
     // see yet.
@@ -1313,6 +1359,9 @@ bool ExternalFrameLink::handle_message(ExternalControl kind, const std::vector<u
             if (body.empty() || body[0] > static_cast<uint8_t>(ExternalAmiiboReading::Amiibo)) return true;
             amiibo_reading_ = static_cast<ExternalAmiiboReading>(body[0]);
             return true;
+        case ExternalControl::RealWiimotes:
+            read_real_wiimotes(body, real_wiimotes_);
+            return true;
         case ExternalControl::CameraWanted:
             if(body.size()==5 && body[0]<=1) { camera_wanted_=body[0]!=0; camera_restart_=read_u32(body.data()+1); }
             return true;
@@ -1337,6 +1386,7 @@ bool ExternalFrameLink::handle_message(ExternalControl kind, const std::vector<u
         case ExternalControl::GameDialogsWanted:
         case ExternalControl::GameDialogAnswer:
         case ExternalControl::OverlayAnimation:
+        case ExternalControl::RealWiimotePlayers:
             // Ours to send, not to receive.
             return true;
     }
@@ -1794,6 +1844,13 @@ void ExternalFrameLink::send_input(const ExternalInput& input) {
     }
 }
 
+void ExternalFrameLink::send_real_wiimote_players(const std::array<uint32_t, kExternalPlayers>& ids) {
+    if (!real_wiimotes_supported() || sent_real_wiimote_players_ == ids) return;
+    std::vector<uint8_t> body;
+    for (const uint32_t id : ids) put_u32(body, id);
+    if (send_control(ExternalControl::RealWiimotePlayers, body)) sent_real_wiimote_players_ = ids;
+}
+
 void ExternalFrameLink::send_player_input(int player, bool connected, const ExternalInput& input) {
     if (player < 0 || player >= kExternalPlayers) {
         return;
@@ -2005,6 +2062,8 @@ void ExternalFrameProducer::close() {
     sent_amiibo_reading_.reset();
     game_dialogs_wanted_ = false;
     game_dialog_answers_.clear();
+    sent_real_wiimotes_.reset();
+    real_wiimote_players_ = {};
     inbox_.clear();
     // Same reason as the other end: whether a pad has ever arrived is a fact
     // about one session, and a fork reads it to decide whether to keep using
@@ -2306,6 +2365,15 @@ void ExternalFrameProducer::send_amiibo_reading(ExternalAmiiboReading reading) {
     if (write_all(fd_, message.data(), message.size())) sent_amiibo_reading_ = reading;
 }
 
+void ExternalFrameProducer::send_real_wiimotes(const std::vector<ExternalRealWiimote>& wiimotes) {
+    if (fd_ < 0 || sent_real_wiimotes_ == wiimotes) return;
+    std::vector<uint8_t> body;
+    put_real_wiimotes(body, wiimotes);
+    std::vector<uint8_t> message;
+    frame_message(ExternalControl::RealWiimotes, body, message);
+    if (write_all(fd_, message.data(), message.size())) sent_real_wiimotes_ = wiimotes;
+}
+
 void ExternalFrameProducer::send_game_dialog(const ExternalGameDialog& dialog) {
     if (fd_ < 0) return;
     std::vector<uint8_t> body;
@@ -2464,6 +2532,12 @@ bool ExternalFrameProducer::poll(bool& out_reset_requested, std::string* error) 
             if (body.size() >= kInputBytes) {
                 input_ = read_input(body.data());
                 have_input_ = true;
+            }
+        } else if (kind == ExternalControl::RealWiimotePlayers) {
+            if (body.size() >= 4u * kExternalPlayers) {
+                for (int player = 0; player < kExternalPlayers; ++player) {
+                    real_wiimote_players_[player] = read_u32(body.data() + 4 * player);
+                }
             }
         } else if (kind == ExternalControl::PlayerInput) {
             if (body.size() >= 2 + kInputBytes && body[0] < kExternalPlayers) {
@@ -2636,6 +2710,7 @@ void ExternalFrameLink::request_screen(std::optional<ScreenId>, int, int,
                                        std::optional<ScreenId>, uint8_t) {}
 bool ExternalFrameLink::take_rumble(bool&) { return false; }
 void ExternalFrameLink::send_player_input(int, bool, const ExternalInput&) {}
+void ExternalFrameLink::send_real_wiimote_players(const std::array<uint32_t, kExternalPlayers>&) {}
 bool ExternalFrameLink::take_player_rumble(int&, bool&) { return false; }
 bool ExternalFrameLink::accept_peer(std::string*) { return false; }
 bool ExternalFrameLink::read_messages(std::string*) { return false; }
@@ -2704,6 +2779,7 @@ bool ExternalFrameProducer::send_amiibo_write(const ExternalAmiiboWrite&) { retu
 bool ExternalFrameProducer::take_amiibo_write_result(uint32_t,bool&) { return false; }
 void ExternalFrameProducer::send_amiibo_result(ExternalAmiiboResult) {}
 void ExternalFrameProducer::send_amiibo_reading(ExternalAmiiboReading) {}
+void ExternalFrameProducer::send_real_wiimotes(const std::vector<ExternalRealWiimote>&) {}
 void ExternalFrameProducer::send_game_dialog(const ExternalGameDialog&) {}
 bool ExternalFrameProducer::take_game_dialog_answer(ExternalGameDialogAnswer&) { return false; }
 bool ExternalFrameProducer::take_overlay(std::vector<uint8_t>&, int&, int&) { return false; }

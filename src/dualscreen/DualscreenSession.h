@@ -283,6 +283,13 @@ public:
 	// nothing is to be read into `fed`. Asked for on the UI thread, like the
 	// rest, which unplugs and plugs the game's controllers to match.
 	bool TakePlayersFed(std::array<bool, ds::kExternalPlayers>& fed, bool& attached);
+	// The real Wii Remotes Cemu reads itself -- see
+	// ds::kExternalFeatureRealWiimotes: every one connected, told to
+	// Dualscreen when anything about one changes, and which one Dualscreen has
+	// each player as, by id (0 for none, and for all with no shell attached).
+	// The UI thread's, like the rest of Dualscreen's requests.
+	void SendRealWiimotes(const std::vector<ds::ExternalRealWiimote>& wiimotes);
+	std::array<uint32_t, ds::kExternalPlayers> RealWiimotePlayers();
 
 	// The game's own dialogs -- its keyboard (swkbd.cpp), its error messages
 	// (erreula.cpp) -- shown by Dualscreen in place of Cemu's while it wants

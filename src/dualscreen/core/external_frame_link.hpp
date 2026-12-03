@@ -118,6 +118,13 @@ inline constexpr uint32_t kExternalFeatureMirror = 1024u;
 inline constexpr uint32_t kExternalFeatureMicrophone = 2048u;
 inline constexpr uint32_t kExternalFeatureCamera = 4096u;
 inline constexpr uint32_t kExternalFeatureAmiiboWrite = 8192u;
+// The producer reads real Wii Remotes itself, over Bluetooth, and says which
+// are connected and what they press -- ExternalControl::RealWiimotes -- so the
+// consumer can line them up with every other controller; and it plugs one into
+// whichever player the consumer names -- ExternalControl::RealWiimotePlayers.
+// A Wii U's Cemu, whose own reading has the remote's pointer and MotionPlus,
+// which no pad the consumer could pass on has.
+inline constexpr uint32_t kExternalFeatureRealWiimotes = 16384u;
 struct ExternalAmiiboWrite { uint32_t serial=0; std::string path; std::vector<uint8_t> before,after; };
 struct ExternalCameraFrame {
     uint32_t sequence=0;
@@ -451,6 +458,16 @@ enum class ExternalControl : uint8_t {
     AmiiboWrite = 35,
     AmiiboWriteResult = 36,
     CameraWanted = 34, // producer -> consumer: wanted, restart counter u32
+    // producer -> consumer, every real Wii Remote connected now: a count, then
+    // each as an ExternalRealWiimote (see put_real_wiimote()). Sent when
+    // anything about one changes, its buttons included. Only from a producer
+    // whose Hello said kExternalFeatureRealWiimotes.
+    RealWiimotes = 37,
+    // consumer -> producer, the real Wii Remote for each player, Player 1
+    // first: kExternalPlayers ids, 0 for none. Sent when it changes. A player
+    // with one is that remote, read by the producer itself, and its
+    // PlayerInput says only whether it is connected.
+    RealWiimotePlayers = 38,
 
 };
 
@@ -517,6 +534,36 @@ enum class ExternalButton : uint8_t {
     RemoteA, RemoteB,
     RemotePlus, RemoteMinus, RemoteHome,
     RemoteUp, RemoteDown, RemoteLeft, RemoteRight,
+};
+
+// A real Wii Remote the producer reads itself -- see
+// kExternalFeatureRealWiimotes. What the consumer needs to put it in its line
+// of controllers and to hear it pressed: which one, what is plugged into it,
+// and what it is holding. Its pointer and motion stay the producer's.
+struct ExternalRealWiimote {
+    // The order is the wire format.
+    enum class Attachment : uint8_t { None = 0, Nunchuk = 1, Classic = 2 };
+    // Never 0, and the same for as long as it stays connected: a remote
+    // switched off and on again is a new one.
+    uint32_t id = 0;
+    Attachment attachment = Attachment::None;
+    // A MotionPlus, built in or plugged in.
+    bool motion_plus = false;
+    // ExternalButton bits: the Remote ones, One and Two, and a Nunchuk's C
+    // and Z.
+    uint32_t buttons = 0;
+    // A Nunchuk's stick, in ExternalInput's range: y positive downwards.
+    int16_t stick_x = 0;
+    int16_t stick_y = 0;
+
+    bool pressed(ExternalButton button) const {
+        return (buttons & (1u << static_cast<unsigned>(button))) != 0u;
+    }
+    bool operator==(const ExternalRealWiimote& other) const {
+        return id == other.id && attachment == other.attachment && motion_plus == other.motion_plus &&
+               buttons == other.buttons && stick_x == other.stick_x && stick_y == other.stick_y;
+    }
+    bool operator!=(const ExternalRealWiimote& other) const { return !(*this == other); }
 };
 
 // How a GamePad is being held and moved, as read off whatever device is
@@ -977,6 +1024,16 @@ public:
     // `player` outside [0, kExternalPlayers) is ignored.
     void send_player_input(int player, bool connected, const ExternalInput& input);
 
+    // The real Wii Remotes the producer reads -- see
+    // kExternalFeatureRealWiimotes -- as it last said; none until it has.
+    bool real_wiimotes_supported() const {
+        return connected() && (info_.features & kExternalFeatureRealWiimotes) != 0u;
+    }
+    const std::vector<ExternalRealWiimote>& real_wiimotes() const { return real_wiimotes_; }
+    // Which real Wii Remote each player is, by id, 0 for none. Only a change
+    // is put on the wire.
+    void send_real_wiimote_players(const std::array<uint32_t, kExternalPlayers>& ids);
+
     // The next change to a player's motor, oldest first. One-shot edges like
     // take_rumble(), but queued rather than latest-only: two players can
     // change in the same poll, and neither edge may be lost.
@@ -1068,6 +1125,10 @@ private:
     std::vector<ExternalAmiiboResult> amiibo_results_;
     std::optional<ExternalAmiiboReading> amiibo_reading_;
     std::vector<ExternalAmiiboWrite> amiibo_writes_;
+    std::vector<ExternalRealWiimote> real_wiimotes_;
+    // What send_real_wiimote_players() last got onto the wire; absent until
+    // it has.
+    std::optional<std::array<uint32_t, kExternalPlayers>> sent_real_wiimote_players_;
     // What want_game_dialogs() last got onto the wire; absent until it has.
     std::optional<bool> sent_game_dialogs_wanted_;
     // The newest dialog said, until taken.
@@ -1237,6 +1298,14 @@ public:
     // changes, so it may be called as often as is convenient.
     void send_amiibo_reading(ExternalAmiiboReading reading);
 
+    // Every real Wii Remote this producer reads, now -- see
+    // kExternalFeatureRealWiimotes. Said to the consumer when anything
+    // changes, so it may be called as often as is convenient.
+    void send_real_wiimotes(const std::vector<ExternalRealWiimote>& wiimotes);
+    // Which real Wii Remote the consumer has each player as, by id, 0 for
+    // none, as of the last poll().
+    const std::array<uint32_t, kExternalPlayers>& real_wiimote_players() const { return real_wiimote_players_; }
+
     // Whether the consumer shows the game's dialogs in place of this
     // producer -- see kExternalFeatureGameDialogs -- each one as it is put up
     // or away, and the answers, oldest first.
@@ -1303,6 +1372,8 @@ private:
     bool player_connected_[kExternalPlayers] = {};
     bool sent_player_rumble_[kExternalPlayers] = {};
     bool have_sent_player_rumble_[kExternalPlayers] = {};
+    std::optional<std::vector<ExternalRealWiimote>> sent_real_wiimotes_;
+    std::array<uint32_t, kExternalPlayers> real_wiimote_players_{};
 };
 
 }  // namespace ds

@@ -126,6 +126,10 @@ void SDLControllerProvider::InitSDL()
 	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_STADIA, "1");
 	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_STEAM, "1");
 	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_LUNA, "1");
+	// Real Wii Remotes are the Wiimote API's: SDL opening one too would set
+	// its reports out from under that, and Dualscreen hands them to players
+	// through it.
+	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_WII, "0");
 
 	if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD | SDL_INIT_HAPTIC))
 	{

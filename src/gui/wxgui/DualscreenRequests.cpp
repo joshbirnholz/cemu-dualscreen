@@ -17,6 +17,12 @@
 #include "input/ControllerFactory.h"
 #include "input/emulated/WiimoteController.h"
 #include "input/api/DualScreen/DualScreenController.h"
+#if defined(SUPPORTS_WIIMOTE)
+#include "input/api/Wiimote/WiimoteControllerProvider.h"
+#include "input/api/Wiimote/NativeWiimoteController.h"
+#endif
+
+#include <wx/timer.h>
 
 namespace
 {
@@ -268,8 +274,17 @@ namespace
 	std::array<bool, ds::kExternalPlayers> s_fed{};
 	bool s_fedKnown = false;
 
+	bool FedByRealWiimote(int player);
+
 	void SetPlayerType(int player, int choice)
 	{
+		// A real Wii Remote is what is plugged into it, and nothing else.
+		if (FedByRealWiimote(player))
+		{
+			cemuLog_log(LogType::Force, "Dualscreen: Player {} is a real Wii Remote, which is what is plugged into it",
+						player + 1);
+			return;
+		}
 		// Out for now: what it comes back as.
 		if (s_unplugged[player])
 		{
@@ -312,6 +327,9 @@ namespace
 		std::vector<std::shared_ptr<ControllerBase>> feeding;
 		if (previous)
 			feeding = previous->get_controllers();
+		// A real Wii Remote that was here is Cemu's own, and Dualscreen's
+		// pad takes its place.
+		std::erase_if(feeding, [](const auto& controller) { return controller->api() == InputAPI::Wiimote; });
 		if (feeding.empty())
 		{
 			if (auto own = DualscreenPlayerController(player))
@@ -386,6 +404,8 @@ namespace
 		s_fedKnown = attached;
 		for (int player = 0; player < ds::kExternalPlayers; ++player)
 		{
+			if (FedByRealWiimote(player))
+				continue;
 			const bool wanted = !attached || fed[player];
 			if (wanted && s_unplugged[player])
 			{
@@ -657,6 +677,201 @@ namespace
 		return ds::ExternalAmiiboResult::Scanned;
 	}
 
+	// Real Wii Remotes, read by Cemu itself over Bluetooth -- see
+	// ds::kExternalFeatureRealWiimotes. Dualscreen lines them up with every
+	// other controller and says which player each one is; Cemu plugs that
+	// remote into the player itself, so the game has its pointer and its
+	// MotionPlus, which no pad Dualscreen passes on has. Looked at on a timer,
+	// on the UI thread like the rest of these.
+#if defined(SUPPORTS_WIIMOTE)
+	// Each remote's id for Dualscreen, by its index in Cemu's provider: a new
+	// one each time a remote connects there, 0 while none is.
+	std::vector<uint32_t> s_wiimoteIds;
+	uint32_t s_nextWiimoteId = 1;
+	// The remote each player is, and what type it was plugged in as -- to
+	// plug it in again when what is plugged into the remote changes.
+	struct RealWiimoteFeed
+	{
+		uint32_t id = 0;
+		size_t index = 0;
+		int type = -1;
+		bool motionPlus = false;
+	};
+	std::array<RealWiimoteFeed, ds::kExternalPlayers> s_realFeeds{};
+
+	std::shared_ptr<WiimoteControllerProvider> WiimoteProvider()
+	{
+		return std::dynamic_pointer_cast<WiimoteControllerProvider>(
+			InputManager::instance().get_api_provider(InputAPI::Wiimote));
+	}
+
+	// The player type a remote is, by what is plugged into it, in the order
+	// of kPlayerTypeChoices.
+	int RealWiimoteType(const ds::ExternalRealWiimote& wiimote)
+	{
+		switch (wiimote.attachment)
+		{
+		case ds::ExternalRealWiimote::Attachment::Nunchuk: return 3;
+		case ds::ExternalRealWiimote::Attachment::Classic: return 4;
+		default: return 2;
+		}
+	}
+
+	// Every remote connected now, with its index in the provider.
+	std::vector<std::pair<ds::ExternalRealWiimote, size_t>> ReadRealWiimotes()
+	{
+		std::vector<std::pair<ds::ExternalRealWiimote, size_t>> wiimotes;
+		const auto provider = WiimoteProvider();
+		if (!provider)
+			return wiimotes;
+		for (size_t index = 0; provider->is_registered_device(index); ++index)
+		{
+			if (s_wiimoteIds.size() <= index)
+				s_wiimoteIds.resize(index + 1, 0);
+			if (!provider->is_connected(index))
+			{
+				if (s_wiimoteIds[index] != 0)
+					cemuLog_log(LogType::Force, "Dualscreen: a real Wii Remote went away");
+				s_wiimoteIds[index] = 0;
+				continue;
+			}
+			if (s_wiimoteIds[index] == 0)
+			{
+				s_wiimoteIds[index] = s_nextWiimoteId++;
+				cemuLog_log(LogType::Force, "Dualscreen: a real Wii Remote connected");
+			}
+			const auto state = provider->get_state(index);
+			ds::ExternalRealWiimote wiimote;
+			wiimote.id = s_wiimoteIds[index];
+			wiimote.motion_plus = state.m_motion_plus.has_value();
+			static constexpr std::pair<int, ds::ExternalButton> kButtons[] = {
+				{kWiimoteButton_Left, ds::ExternalButton::RemoteLeft},
+				{kWiimoteButton_Right, ds::ExternalButton::RemoteRight},
+				{kWiimoteButton_Down, ds::ExternalButton::RemoteDown},
+				{kWiimoteButton_Up, ds::ExternalButton::RemoteUp},
+				{kWiimoteButton_Plus, ds::ExternalButton::RemotePlus},
+				{kWiimoteButton_Two, ds::ExternalButton::Two},
+				{kWiimoteButton_One, ds::ExternalButton::One},
+				{kWiimoteButton_B, ds::ExternalButton::RemoteB},
+				{kWiimoteButton_A, ds::ExternalButton::RemoteA},
+				{kWiimoteButton_Minus, ds::ExternalButton::RemoteMinus},
+				{kWiimoteButton_Home, ds::ExternalButton::RemoteHome},
+			};
+			for (const auto& [bit, button] : kButtons)
+			{
+				if (state.buttons & (1u << bit))
+					wiimote.buttons |= 1u << static_cast<unsigned>(button);
+			}
+			if (std::holds_alternative<NunchuckData>(state.m_extension))
+			{
+				const auto& nunchuk = std::get<NunchuckData>(state.m_extension);
+				wiimote.attachment = ds::ExternalRealWiimote::Attachment::Nunchuk;
+				if (nunchuk.c)
+					wiimote.buttons |= 1u << static_cast<unsigned>(ds::ExternalButton::NunchukC);
+				if (nunchuk.z)
+					wiimote.buttons |= 1u << static_cast<unsigned>(ds::ExternalButton::NunchukZ);
+				wiimote.stick_x = (int16_t)(std::clamp(nunchuk.axis.x, -1.0f, 1.0f) * 32767.0f);
+				wiimote.stick_y = (int16_t)(std::clamp(-nunchuk.axis.y, -1.0f, 1.0f) * 32767.0f);
+			}
+			else if (std::holds_alternative<ClassicData>(state.m_extension))
+			{
+				wiimote.attachment = ds::ExternalRealWiimote::Attachment::Classic;
+			}
+			wiimotes.emplace_back(wiimote, index);
+		}
+		return wiimotes;
+	}
+
+	bool FedByRealWiimote(int player) { return s_realFeeds[player].id != 0; }
+
+	// Remote `index` plugged into `player` as what is plugged into it --
+	// Cemu's own reading of it, its pointer and motion with it -- in place of
+	// Dualscreen's pad. HOME is left out: on a remote it opens Dualscreen's
+	// menu, as on any controller.
+	void PlugInRealWiimote(int player, size_t index, const ds::ExternalRealWiimote& wiimote)
+	{
+		auto& input = InputManager::instance();
+		const size_t slot = SlotForPlayer(player);
+		s_unplugged[player].reset();
+		const int type = RealWiimoteType(wiimote);
+		auto native = std::make_shared<NativeWiimoteController>(index);
+		auto emulated = std::static_pointer_cast<WiimoteController>(
+			ControllerFactory::CreateEmulatedController(slot, EmulatedController::Type::Wiimote));
+		emulated->add_controller(native);
+		emulated->set_default_mapping(native);
+		emulated->delete_mapping(WiimoteController::kButtonId_Home);
+		WPADDeviceType device = type == 3 ? kWAPDevFreestyle : type == 4 ? kWAPDevClassic : kWAPDevCore;
+		if (wiimote.motion_plus)
+			device = type == 3 ? kWAPDevMPLSFreeStyle : type == 4 ? kWAPDevMPLSClassic : kWAPDevMPLS;
+		emulated->set_device_type(device);
+		emulated->set_data_format(emulated->get_default_data_format());
+		if (input.get_controller(slot))
+			emulated->m_status = WPADController::ConnectCallbackStatus::ReportDisconnect;
+		input.set_controller(emulated, static_cast<size_t>(player));
+		native->set_player_index(player);
+		s_realFeeds[player] = RealWiimoteFeed{wiimote.id, index, type, wiimote.motion_plus};
+		cemuLog_log(LogType::Force, "Dualscreen: Player {} is now a real {}{}", player + 1, kPlayerTypeChoices[type],
+					wiimote.motion_plus ? " with MotionPlus" : "");
+	}
+
+	// The player's real remote taken out: Dualscreen's pad feeds it again,
+	// as the type the remote was, or it is unplugged when nothing does.
+	void UnplugRealWiimote(int player)
+	{
+		const int type = s_realFeeds[player].type;
+		s_realFeeds[player] = RealWiimoteFeed{};
+		const size_t slot = SlotForPlayer(player);
+		PlugInPlayer(player, slot, type < 0 ? 2 : type);
+		if (s_fedKnown && !s_fed[player] && FedOnlyByPlayer(slot, player))
+		{
+			s_unplugged[player] = Unplugged{slot, type < 0 ? 2 : type};
+			InputManager::instance().delete_controller(slot);
+		}
+		cemuLog_log(LogType::Force, "Dualscreen: Player {} is no longer a real Wii Remote", player + 1);
+	}
+
+	// What the timer does: tells Dualscreen the remotes, and plugs each
+	// player's into it. Returns whether any player's type changed.
+	bool MatchRealWiimotes()
+	{
+		auto& session = DualscreenSession::instance();
+		const auto wiimotes = ReadRealWiimotes();
+		std::vector<ds::ExternalRealWiimote> said;
+		for (const auto& [wiimote, index] : wiimotes)
+			said.push_back(wiimote);
+		session.SendRealWiimotes(said);
+		const auto wanted = session.RealWiimotePlayers();
+		bool changed = false;
+		for (int player = 0; player < ds::kExternalPlayers; ++player)
+		{
+			const auto found = std::find_if(wiimotes.begin(), wiimotes.end(),
+											[&](const auto& each) { return wanted[player] != 0 && each.first.id == wanted[player]; });
+			RealWiimoteFeed& feed = s_realFeeds[player];
+			if (found == wiimotes.end())
+			{
+				if (feed.id != 0)
+				{
+					UnplugRealWiimote(player);
+					changed = true;
+				}
+				continue;
+			}
+			if (feed.id != found->first.id || feed.index != found->second || feed.type != RealWiimoteType(found->first) ||
+				feed.motionPlus != found->first.motion_plus)
+			{
+				PlugInRealWiimote(player, found->second, found->first);
+				changed = true;
+			}
+		}
+		return changed;
+	}
+#else
+	bool FedByRealWiimote(int) { return false; }
+	bool MatchRealWiimotes() { return false; }
+#endif
+
+	wxTimer* s_wiimoteTimer = nullptr;
+
 	void Answer(MainWindow* window)
 	{
 		auto& session = DualscreenSession::instance();
@@ -708,9 +923,30 @@ void DualscreenRequests_Install(MainWindow* window)
 {
 	DualscreenSession::instance().SetRequestHandler(
 		[window]() { window->CallAfter([window]() { Answer(window); }); });
+	// Real Wii Remotes: what they press is said to Dualscreen as it happens,
+	// for its menus and Controls, so this looks often.
+	if (!s_wiimoteTimer)
+	{
+		s_wiimoteTimer = new wxTimer(window);
+		window->Bind(wxEVT_TIMER, [](wxTimerEvent&) {
+			if (!DualscreenSession::instance().IsRunning())
+				return;
+			// A player's type changed with what is plugged into its remote:
+			// Dualscreen's Controls say what each player is.
+			if (MatchRealWiimotes())
+				DualscreenSession::instance().SendOptions(ListOptions());
+		}, s_wiimoteTimer->GetId());
+		s_wiimoteTimer->Start(16);
+	}
 }
 
 void DualscreenRequests_Uninstall()
 {
 	DualscreenSession::instance().SetRequestHandler(nullptr);
+	if (s_wiimoteTimer)
+	{
+		s_wiimoteTimer->Stop();
+		delete s_wiimoteTimer;
+		s_wiimoteTimer = nullptr;
+	}
 }
