@@ -10,7 +10,9 @@ void PPCInterpreter_handleUnsupportedHLECall(PPCInterpreter_t* hCPU)
 	std::string tempString = fmt::format("Unsupported lib call: {}", libFuncName);
 	if (s_unsupportedHLECalls.find(tempString) == s_unsupportedHLECalls.end())
 	{
-		cemuLog_log(LogType::UnsupportedAPI, "{}", tempString);
+		// (Force, once per function: a game that quietly turns a feature off because a call returned nothing shows
+		// up in an ordinary log, e.g. Nintendo Land never opening the GamePad camera)
+		cemuLog_log(LogType::Force, "{}", tempString);
 		s_unsupportedHLECalls.emplace(tempString);
 	}
 	hCPU->gpr[3] = 0;
