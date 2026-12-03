@@ -17,6 +17,7 @@
 #include "Cafe/CafeSystem.h"
 
 #include <boost/container/small_vector.hpp>
+#include "DualscreenSession.h"
 
 void LatteCP_DebugPrintCmdBuffer(uint32be* bufferPtr, uint32 size);
 
@@ -214,6 +215,8 @@ uint32 LatteCP_readU32Deprc()
 		LatteThread_HandleOSScreen(); // check if new frame was presented via OSScreen API
 		// keep the window drawn while Dualscreen has the game paused
 		const bool paused = LatteRenderTarget_dualscreenWhilePaused();
+		// and the game's loading picture on a companion until its first frame
+		DualscreenSession::instance().KeepLoadingImageShown();
 
 		if ( TCL::TCLGPUReadRBWord(cmdWord) )
 			return cmdWord;

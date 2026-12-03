@@ -39,6 +39,7 @@
 #if BOOST_OS_WINDOWS
 #include <psapi.h>
 #endif
+#include "DualscreenSession.h"
 
 #define SHADER_CACHE_COMPILE_QUEUE_SIZE		(32)
 
@@ -444,7 +445,34 @@ void LatteShaderCache_Load()
 				const bool backgroundLoaded = LoadTGAFile(tmpData, &file);
 
 				if (backgroundLoaded)
+				{
 					out = g_renderer->GenerateTexture(file.imageData, { file.imageWidth, file.imageHeight });
+					// And for Dualscreen, to send a companion until the game
+					// draws: RGBA8, top row first. A TGA is stored bottom row
+					// first unless bit 5 of its descriptor says otherwise.
+					if (DualscreenSession::IsEnabled())
+					{
+						const int width = file.imageWidth;
+						const int height = file.imageHeight;
+						const bool topFirst = (tmpData[17] & 0x20) != 0;
+						std::vector<uint32_t> pixels(static_cast<size_t>(width) * height);
+						auto* bytes = reinterpret_cast<uint8*>(pixels.data());
+						for (int y = 0; y < height; ++y)
+						{
+							const uint8* row = file.imageData.data() + static_cast<size_t>(topFirst ? y : height - 1 - y) * width * 3;
+							uint8* to = bytes + static_cast<size_t>(y) * width * 4;
+							for (int x = 0; x < width; ++x)
+							{
+								to[x * 4 + 0] = row[x * 3 + 0];
+								to[x * 4 + 1] = row[x * 3 + 1];
+								to[x * 4 + 2] = row[x * 3 + 2];
+								to[x * 4 + 3] = 0xFF;
+							}
+						}
+						DualscreenSession::instance().SetLoadingImage(isTV ? ds::ScreenId::Top : ds::ScreenId::Bottom,
+																	   std::move(pixels), width, height);
+					}
+				}
 			}
 
 			fsc_close(fscfile);
@@ -546,6 +574,8 @@ void LatteShaderCache_ShowProgress(const std::function <bool(void)>& loadUpdateF
 		bool r = loadUpdateFunc();
 		if (!r)
 			break;
+		// The game's loading picture to a Dualscreen companion, meanwhile.
+		DualscreenSession::instance().KeepLoadingImageShown();
 
 		// in order to slightly speed up shader loading, we don't update the display if little time passed
 		// this also avoids delayed loading in case third party software caps the framerate at 30

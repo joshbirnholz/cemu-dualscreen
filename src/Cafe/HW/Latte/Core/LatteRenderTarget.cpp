@@ -904,6 +904,7 @@ void LatteRenderTarget_tapDualscreen(LatteTextureView* textureView, bool screenI
 	// currently being captured, or a shell that starts asking for a screen
 	// after a quiet spell would never be noticed asking.
 	DualscreenSession::instance().Poll();
+	DualscreenSession::instance().NoteGameFrame();
 	LatteRenderTarget_handleDualscreenPause();
 	// Only the screen a shell actually asked for -- see ShouldCapture(). A
 	// screen nobody asked for costs nothing here: no readback, no CPU

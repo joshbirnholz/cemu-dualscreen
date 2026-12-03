@@ -13,6 +13,14 @@ namespace
 	std::string s_socketPath;
 }
 
+// The serials a shell sees. The game's frames are numbered from
+// LatteGPUState.frameCounter, which is 0 for the first -- and 0 is what a
+// shell starts from, so that frame was never sent -- and the loading picture
+// goes before all of them under one serial of its own, so a picture sent
+// again is not taken for a new one.
+static constexpr uint64_t kLoadingSerial = 1;
+static constexpr uint64_t kFirstFrameSerial = 2;
+
 DualscreenSession& DualscreenSession::instance()
 {
 	static DualscreenSession s_instance;
@@ -123,6 +131,11 @@ void DualscreenSession::Start(int tvWidth, int tvHeight, int padWidth, int padHe
 void DualscreenSession::Stop()
 {
 	std::scoped_lock lock(m_mutex);
+	// The next title brings its own loading pictures.
+	m_haveLoadingAtomic.store(false, std::memory_order_relaxed);
+	m_gameDrewAtomic.store(false, std::memory_order_relaxed);
+	for (LoadingImage& image : m_loading)
+		image = LoadingImage();
 	if (!m_running)
 		return;
 	m_producer.close();
@@ -469,7 +482,7 @@ void DualscreenSession::PublishScreen(ds::ScreenId screen, uint64_t serial, cons
 		return;
 
 	std::string error;
-	if (!m_producer.publish(screen, serial, pixels, width, height, width, &error, capturedUs))
+	if (!m_producer.publish(screen, serial + kFirstFrameSerial, pixels, width, height, width, &error, capturedUs))
 	{
 		// Not a reason to end the session. The likely cause is a screen larger
 		// than the shared memory holds, which is a property of how this Cemu is
@@ -481,6 +494,70 @@ void DualscreenSession::PublishScreen(ds::ScreenId screen, uint64_t serial, cons
 			m_reportedPublishFailure[index] = true;
 			cemuLog_log(LogType::Force, "Dualscreen: not handing over the {} screen: {}",
 						(screen == ds::ScreenId::Top) ? "TV" : "GamePad", error);
+		}
+	}
+}
+
+void DualscreenSession::SetLoadingImage(ds::ScreenId screen, std::vector<uint32_t> pixels, int width,
+									   int height)
+{
+	if (!IsEnabled() || width <= 0 || height <= 0 ||
+		pixels.size() < static_cast<size_t>(width) * static_cast<size_t>(height))
+		return;
+	std::scoped_lock lock(m_mutex);
+	LoadingImage& image = m_loading[screen == ds::ScreenId::Top ? 0 : 1];
+	image = LoadingImage();
+	image.pixels = std::move(pixels);
+	image.width = width;
+	image.height = height;
+	m_gameDrewAtomic.store(false, std::memory_order_relaxed);
+	m_haveLoadingAtomic.store(true, std::memory_order_relaxed);
+}
+
+void DualscreenSession::KeepLoadingImageShown()
+{
+	if (!m_haveLoadingAtomic.load(std::memory_order_relaxed) ||
+		m_gameDrewAtomic.load(std::memory_order_relaxed) ||
+		!m_runningAtomic.load(std::memory_order_relaxed))
+		return;
+	const auto now = std::chrono::steady_clock::now();
+	const int64_t nowNs =
+		std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
+	if (nowNs < m_loadingNextCheckNs.load(std::memory_order_relaxed))
+		return;
+	m_loadingNextCheckNs.store(nowNs + 100'000'000, std::memory_order_relaxed);
+	// Nothing else reads the link before the game's first frame, so a shell
+	// asking for a screen now would otherwise not be heard until then.
+	Poll();
+	std::scoped_lock lock(m_mutex);
+	if (!m_running || m_gameDrewAtomic.load(std::memory_order_relaxed))
+		return;
+	for (int index = 0; index < 2; ++index)
+	{
+		LoadingImage& image = m_loading[index];
+		const ds::ScreenId screen = index == 0 ? ds::ScreenId::Top : ds::ScreenId::Bottom;
+		if (image.pixels.empty())
+			continue;
+		if (!ShouldCapture(screen))
+		{
+			// Sent at once when it is wanted again.
+			image.sentAt = {};
+			continue;
+		}
+		// Again every second while it is wanted, in case one went missing.
+		if (image.sentAt != std::chrono::steady_clock::time_point{} &&
+			now - image.sentAt < std::chrono::seconds(1))
+			continue;
+		std::string error;
+		if (!m_producer.publish(screen, kLoadingSerial, image.pixels.data(), image.width, image.height,
+								image.width, &error))
+			continue;
+		image.sentAt = now;
+		if (!image.logged)
+		{
+			image.logged = true;
+			cemuLog_log(LogType::Force, "Dualscreen: sending the game's loading picture for the {} until it draws",
+						index == 0 ? "TV" : "GamePad");
 		}
 	}
 }

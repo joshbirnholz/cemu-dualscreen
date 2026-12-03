@@ -18,6 +18,7 @@
 #include "config/ActiveSettings.h"
 
 #include "Cafe/CafeSystem.h"
+#include "DualscreenSession.h"
 
 LatteGPUState_t LatteGPUState = {};
 
@@ -207,6 +208,7 @@ int Latte_ThreadEntry()
 		std::this_thread::yield();
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		LatteThread_HandleOSScreen();
+		DualscreenSession::instance().KeepLoadingImageShown();
 		if (Latte_GetStopSignal())
 			LatteThread_Exit();
 	}

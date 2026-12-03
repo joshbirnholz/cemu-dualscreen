@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -125,6 +126,26 @@ public:
 	// by the time it has them; 0 means now.
 	void PublishScreen(ds::ScreenId screen, uint64_t serial, const uint32_t* pixels, int width,
 					   int height, uint64_t capturedUs = 0);
+
+	// The game's own loading picture for a screen (meta/bootTvTex.tga for the
+	// television, bootDrcTex.tga for the GamePad), which Cemu's window shows
+	// while the shader cache loads. RGBA8 in memory order, top row first, like
+	// PublishScreen()'s pixels. Kept from before a shell connects, since the
+	// cache can start loading first, and sent by KeepLoadingImageShown() in
+	// place of the screen until the game draws its first frame: a companion
+	// joining while the game starts sees what this window does rather than
+	// "Waiting for Cemu".
+	void SetLoadingImage(ds::ScreenId screen, std::vector<uint32_t> pixels, int width, int height);
+	// The game flipped a frame, of either screen: no loading picture is sent
+	// from now on. Lock-free and cheap, for the GPU thread every frame.
+	void NoteGameFrame() { m_gameDrewAtomic.store(true, std::memory_order_relaxed); }
+	// While the game has drawn nothing yet: reads the link, as nothing else
+	// does until the first frame, and sends the loading picture of each
+	// screen the shell wants. For the GPU thread's loops before that frame --
+	// the shader cache's progress, waiting for GX2Init, the idle command
+	// loop. Returns at once otherwise, and does its work at most ten times a
+	// second.
+	void KeepLoadingImageShown();
 
 	// Tagged by screen: a Wii U's TV and GamePad audio are independent, and
 	// the shell routes each by whatever the player set that screen's own
@@ -286,6 +307,20 @@ private:
 	bool m_microphoneConnected = false;
 	std::mutex m_mutex;
 	ds::ExternalFrameProducer m_producer;
+	// See SetLoadingImage(). The pictures are under m_mutex; the atomics are
+	// what KeepLoadingImageShown() checks first, without it.
+	struct LoadingImage
+	{
+		std::vector<uint32_t> pixels;
+		int width = 0;
+		int height = 0;
+		bool logged = false;
+		std::chrono::steady_clock::time_point sentAt{};
+	};
+	LoadingImage m_loading[2];
+	std::atomic<bool> m_haveLoadingAtomic{false};
+	std::atomic<bool> m_gameDrewAtomic{false};
+	std::atomic<int64_t> m_loadingNextCheckNs{0};
 	bool m_running = false;
 	int m_padWidth = 0;
 	int m_padHeight = 0;
