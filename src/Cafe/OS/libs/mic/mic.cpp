@@ -415,6 +415,9 @@ void mic_updateDevicePlayState(bool isPlaying)
 
 void mic_updateOnAXFrame()
 {
+	// Said every frame (a no-op unless it changes) so a companion's
+	// microphone is only on while the game has it open.
+	DualscreenSession::instance().SetMicrophoneWanted(mic_isActive(0) || mic_isActive(1));
 	sint32 drcIndex = 0;
 	if( mic_isActive(0) == false ) 
 	{

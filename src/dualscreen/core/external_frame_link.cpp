@@ -999,6 +999,7 @@ bool ExternalFrameLink::listen(const std::string& socket_path, std::string* erro
 
 void ExternalFrameLink::close() {
     camera_wanted_=false; camera_restart_=0; camera_next_slot_=0; camera_serial_=0; have_sent_camera_=false; sent_camera_connected_=false;
+    microphone_wanted_=false;
     if (peer_fd_ >= 0) {
         link_close(peer_fd_);
         peer_fd_ = -1;
@@ -1362,6 +1363,9 @@ bool ExternalFrameLink::handle_message(ExternalControl kind, const std::vector<u
         case ExternalControl::RealWiimotes:
             read_real_wiimotes(body, real_wiimotes_);
             return true;
+        case ExternalControl::MicrophoneWanted:
+            if(body.size()==1 && body[0]<=1) microphone_wanted_=body[0]!=0;
+            return true;
         case ExternalControl::CameraWanted:
             if(body.size()==5 && body[0]<=1) { camera_wanted_=body[0]!=0; camera_restart_=read_u32(body.data()+1); }
             return true;
@@ -1555,6 +1559,13 @@ void ExternalFrameProducer::send_camera_wanted(bool wanted,uint32_t restart) {
     std::vector<uint8_t> message; frame_message(ExternalControl::CameraWanted,body,message);
     bool sent=false; write_best_effort(fd_,message.data(),message.size(),&sent);
     if(sent) { have_camera_wanted_=true; sent_camera_wanted_=wanted; sent_camera_restart_=restart; }
+}
+void ExternalFrameProducer::send_microphone_wanted(bool wanted) {
+    if(fd_<0 || (have_microphone_wanted_ && wanted==sent_microphone_wanted_)) return;
+    std::vector<uint8_t> body{static_cast<uint8_t>(wanted)};
+    std::vector<uint8_t> message; frame_message(ExternalControl::MicrophoneWanted,body,message);
+    bool sent=false; write_best_effort(fd_,message.data(),message.size(),&sent);
+    if(sent) { have_microphone_wanted_=true; sent_microphone_wanted_=wanted; }
 }
 
 void ExternalFrameLink::request_reset() { send_control(ExternalControl::Reset, {}); }
@@ -2018,7 +2029,7 @@ bool ExternalFrameProducer::connect(const std::string& socket_path,
 }
 
 void ExternalFrameProducer::close() {
-    camera_connected_=camera_have_sequence_=camera_need_restart_=have_camera_wanted_=false;
+    camera_connected_=camera_have_sequence_=camera_need_restart_=have_camera_wanted_=have_microphone_wanted_=false;
     camera_waiting_key_=true; camera_frames_.clear();
     microphone_connected_=false; microphone_.clear();
     if (fd_ >= 0) {
@@ -2703,6 +2714,7 @@ ExternalFrameLink::FrameCounts ExternalFrameLink::take_frame_counts(ScreenId) {
 void ExternalFrameLink::take_audio(ScreenId, std::vector<int16_t>& out) { out.clear(); }
 bool ExternalFrameLink::send_camera(bool,const ExternalCameraFrame&) { return false; }
 void ExternalFrameProducer::send_camera_wanted(bool,uint32_t) {}
+void ExternalFrameProducer::send_microphone_wanted(bool) {}
 void ExternalFrameLink::send_microphone(bool, const int16_t*, std::size_t) {}
 void ExternalFrameLink::request_reset() {}
 void ExternalFrameLink::send_input(const ExternalInput&) {}

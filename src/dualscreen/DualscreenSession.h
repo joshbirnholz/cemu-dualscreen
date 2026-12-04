@@ -56,6 +56,9 @@ public:
 	static DualscreenSession& instance();
 	~DualscreenSession();
 	void SetCameraWanted(bool wanted);
+	// Whether the game has the GamePad's microphone open, so a companion's is
+	// only on while the game listens.
+	void SetMicrophoneWanted(bool wanted);
 	bool ReadCamera(std::vector<uint8_t>& nv12,uint32_t& width,uint32_t& height);
 
 	// Where a shell is listening. Empty means this run is not handing its
@@ -307,6 +310,7 @@ private:
 	std::mutex m_cameraMutex;
 	std::unique_ptr<DualscreenCameraInput> m_camera;
 	std::atomic<bool> m_cameraWanted{false};
+	std::atomic<bool> m_microphoneWanted{false};
 	bool m_cameraImageLogged=false;
 	uint32_t m_cameraRestart=0;
 	std::mutex m_microphoneMutex;

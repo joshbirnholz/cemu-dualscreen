@@ -34,6 +34,12 @@ void DualscreenSession::SetCameraWanted(bool wanted)
         cemuLog_log(LogType::Force,"Dualscreen: game camera {}",wanted?"opened":"closed");
 }
 
+void DualscreenSession::SetMicrophoneWanted(bool wanted)
+{
+	if(m_microphoneWanted.exchange(wanted,std::memory_order_relaxed)!=wanted)
+		cemuLog_log(LogType::Force,"Dualscreen: game microphone {}",wanted?"opened":"closed");
+}
+
 bool DualscreenSession::ReadCamera(std::vector<uint8_t>& nv12,uint32_t& width,uint32_t& height)
 {
 	std::scoped_lock camera(m_cameraMutex);
@@ -81,7 +87,8 @@ void DualscreenSession::Start(int tvWidth, int tvHeight, int padWidth, int padHe
 	info.features = ds::kExternalFeatureOverlay | ds::kExternalFeaturePause |
 					ds::kExternalFeatureOverlayPointer | ds::kExternalFeatureGameDialogs |
 					ds::kExternalFeatureOverlayAnimation | ds::kExternalFeatureLargeOverlay |
-					ds::kExternalFeatureMirror | ds::kExternalFeatureMicrophone | ds::kExternalFeatureCamera;
+					ds::kExternalFeatureMirror | ds::kExternalFeatureMicrophone | ds::kExternalFeatureCamera |
+					ds::kExternalFeatureMicrophoneWanted;
 	{
 		std::scoped_lock requests(m_requestsMutex);
 		if (m_requestHandler)
@@ -226,6 +233,7 @@ void DualscreenSession::Poll()
 		}
 		return;
 	}
+	m_producer.send_microphone_wanted(m_microphoneWanted.load(std::memory_order_relaxed));
 	{
 		std::vector<int16_t> samples;
 		m_producer.take_microphone(samples);

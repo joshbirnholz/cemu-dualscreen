@@ -125,6 +125,10 @@ inline constexpr uint32_t kExternalFeatureAmiiboWrite = 8192u;
 // A Wii U's Cemu, whose own reading has the remote's pointer and MotionPlus,
 // which no pad the consumer could pass on has.
 inline constexpr uint32_t kExternalFeatureRealWiimotes = 16384u;
+// The producer says whether the game has the microphone open --
+// ExternalControl::MicrophoneWanted -- so a companion's microphone is only on
+// while the game listens. Without it, it is on whenever FeatureMicrophone is.
+inline constexpr uint32_t kExternalFeatureMicrophoneWanted = 32768u;
 struct ExternalAmiiboWrite { uint32_t serial=0; std::string path; std::vector<uint8_t> before,after; };
 struct ExternalCameraFrame {
     uint32_t sequence=0;
@@ -468,6 +472,10 @@ enum class ExternalControl : uint8_t {
     // with one is that remote, read by the producer itself, and its
     // PlayerInput says only whether it is connected.
     RealWiimotePlayers = 38,
+    // producer -> consumer: whether the game has the microphone open (0/1).
+    // Once as the consumer connects and on each change. Only from a producer
+    // whose Hello said kExternalFeatureMicrophoneWanted.
+    MicrophoneWanted = 39,
 
 };
 
@@ -865,6 +873,8 @@ public:
     bool send_camera(bool connected,const ExternalCameraFrame& frame);
     bool camera_wanted() const { return camera_wanted_; }
     uint32_t camera_restart() const { return camera_restart_; }
+    // Whether the game is listening: always, for a producer that doesn't say.
+    bool microphone_wanted() const { return !(info_.features&kExternalFeatureMicrophoneWanted) || microphone_wanted_; }
     // Tells the producer which single screen, if any, this end actually
     // wants captured right now. A producer with a native display of its own
     // (a Wii U's Cemu, showing whichever screen this does not ask for in its
@@ -1080,6 +1090,7 @@ private:
     FrameCounts counts_[2];
     bool camera_wanted_=false,have_sent_camera_=false,sent_camera_connected_=false;
     uint32_t camera_restart_=0,camera_next_slot_=0;
+    bool microphone_wanted_=false;
     uint64_t camera_serial_=0;
     ExternalInput sent_input_;
     bool have_sent_input_ = false;
@@ -1187,6 +1198,7 @@ public:
     // instead -- and stays true from then on, since a pad with nothing pressed
     // is still a pad.
     void send_camera_wanted(bool wanted,uint32_t restart);
+    void send_microphone_wanted(bool wanted);
     bool camera_connected() const { return camera_connected_; }
     bool take_camera_restart() { bool restart=camera_need_restart_; camera_need_restart_=false; return restart; }
     void take_camera_frames(std::vector<ExternalCameraFrame>& out) { out.swap(camera_frames_); camera_frames_.clear(); }
@@ -1357,6 +1369,7 @@ private:
     std::vector<ExternalCameraFrame> camera_frames_;
     bool have_camera_wanted_=false,sent_camera_wanted_=false;
     uint32_t sent_camera_restart_=0;
+    bool have_microphone_wanted_=false,sent_microphone_wanted_=false;
     bool microphone_connected_ = false;
     std::vector<int16_t> microphone_;
     ExternalInput input_;
